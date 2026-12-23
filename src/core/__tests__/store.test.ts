@@ -1120,5 +1120,193 @@ describe('FormStore', () => {
       store.setError('email', undefined)
       expect(store.isValid()).toBe(true)
     })
+
+    it('keeps errorCount accurate across explicit undefined keys and colliding array remapping', () => {
+      const store = new FormStore<{ items: string[]; email: string }>({
+        items: ['a', 'b'],
+        email: '',
+      })
+
+      store.replaceErrors({ email: undefined as unknown as string })
+      expect(store.isValid()).toBe(false)
+
+      store.setError('email', 'Required')
+      expect(store.isValid()).toBe(false)
+
+      store.replaceErrors({
+        'items.0': 'First',
+        'items.00': 'Duplicate zero',
+      } as Record<string, string>)
+      expect(store.isValid()).toBe(false)
+
+      store.setArrayValue('items', ['a'], [0])
+      expect(store.getErrors()).toEqual({ 'items.0': 'Duplicate zero' })
+      expect(store.isValid()).toBe(false)
+
+      store.setError('items.0', undefined)
+      expect(store.isValid()).toBe(true)
+    })
+
+    it('handles sync validation watch cancellation, reset, and repeated zero-clone resets', () => {
+      const store = new FormStore({
+        email: 'a@b.com',
+        items: [{ value: 1 }, { value: 2 }],
+      })
+
+      // Nested array own-path reads and repeated unchanged scalar updates
+      store.setValue('items.0.value', 1)
+      expect(store.isDirty()).toBe(false)
+
+      // Update and zero-clone reset on plain tree
+      store.setValue('items.0.value', 2)
+      expect(store.isDirty()).toBe(true)
+      store.reset()
+      expect(store.isDirty()).toBe(false)
+      expect(store.getValue('items.0.value')).toBe(1)
+
+      // Sync validation watch staleness on cancelAllValidations and dispose
+      const outer = store.beginSyncFieldValidation('email')
+      const inner = store.beginSyncFieldValidation('items.0.value')
+      store.cancelValidation('items.0.value')
+      expect(store.endSyncFieldValidation(inner)).toBe(true)
+      store.cancelAllValidations()
+      expect(store.endSyncFieldValidation(outer)).toBe(true)
+
+      const beforeDispose = store.beginSyncFieldValidation('email')
+      store.dispose()
+      expect(store.endSyncFieldValidation(beforeDispose)).toBe(true)
+    })
+
+    it('preserves dirty state on structural changes (length, own undefined keys, prototype, array metadata)', () => {
+      // Array length change with trailing undefined
+      const s1 = new FormStore<{ items: Array<number | undefined> }>({
+        items: [1, undefined],
+      })
+      s1.setValue('items', [2])
+      s1.setValue('items.0', 1)
+      expect(s1.isDirty()).toBe(true)
+      expect(s1.getFieldState('items').dirty).toBe(true)
+
+      // Extra own undefined property on plain object
+      const s2 = new FormStore<{ profile: { name: string; tags?: string[] } }>({
+        profile: { name: 'Ada' },
+      })
+      s2.setValue('profile', { name: 'Ada', tags: ['x'] })
+      s2.setValue('profile.tags', undefined)
+      expect(s2.isDirty()).toBe(true)
+      expect(s2.getFieldState('profile').dirty).toBe(true)
+
+      // Prototype mismatch (Object.prototype vs null prototype)
+      const s3 = new FormStore<{ a: { b: number } }>({ a: { b: 1 } })
+      s3.setValue(
+        'a',
+        Object.assign(Object.create(null) as { b: number }, { b: 2 })
+      )
+      s3.setValue('a.b', 1)
+      expect(s3.isDirty()).toBe(true)
+
+      // Enumerable array metadata change marks metadata path dirty
+      const s4 = new FormStore<{ items: number[] & { note?: string } }>({
+        items: Object.assign([1], { note: 'old' }),
+      })
+      s4.setValue('items', Object.assign([1], { note: 'new' }))
+      expect(s4.isDirty()).toBe(true)
+      expect(s4.getFieldState('items.note' as any).dirty).toBe(true)
+    })
+
+    it('handles huge sparse arrays in collectDirtyLeaves without O(length) scans', () => {
+      const store = new FormStore<{ items: string[] }>({ items: [] })
+      const sparse: string[] = []
+      sparse[50_000_000] = 'x'
+      const start = performance.now()
+      store.setValue('items', sparse)
+      const elapsed = performance.now() - start
+      expect(store.isDirty()).toBe(true)
+      expect(elapsed).toBeLessThan(200)
+    })
+
+    it('keeps errorCount accurate for __proto__ errors and deleting getters in replaceErrors', () => {
+      const store = new FormStore({ a: '', b: '' })
+      store.setError('__proto__' as any, 'ignored')
+      expect(store.getErrors()).toEqual({})
+      expect(store.isValid()).toBe(true)
+
+      const dynamicErrors: Record<string, string> = { a: 'Err A', b: 'Err B' }
+      Object.defineProperty(dynamicErrors, 'a', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          delete dynamicErrors.b
+          return 'Err A'
+        },
+      })
+      store.replaceErrors(dynamicErrors as any)
+      expect(store.getErrors()).toEqual({ a: 'Err A' })
+      expect(store.isValid()).toBe(false)
+      store.setError('a', undefined)
+      expect(store.isValid()).toBe(true)
+
+      // Own __proto__ key in replaceErrors followed by setArrayValue remapping
+      const protoErrors = Object.create(null) as Record<string, string>
+      protoErrors.__proto__ = 'bad'
+      const arrStore = new FormStore({ items: ['a', 'b'] })
+      arrStore.replaceErrors(protoErrors as any)
+      arrStore.setArrayValue('items', ['b'], [1])
+      expect(arrStore.getErrors()).toEqual({})
+      expect(arrStore.isValid()).toBe(true)
+    })
+
+    it('delivers single-path notifications to global subscribers added mid-flush and recovers queued updates after throws', () => {
+      const store = new FormStore({ a: '0', b: '0' })
+      const globalEvents: string[][] = []
+      store.subscribe('a', () => {
+        if (globalEvents.length === 0) {
+          store.subscribeToStore((slices) => {
+            globalEvents.push(Array.from(slices))
+          })
+        }
+      })
+      store.setValue('a', '1')
+      expect(globalEvents).toHaveLength(1)
+      expect(globalEvents[0]).toContain('values')
+
+      const throwingStore = new FormStore({ a: '0', b: '0' })
+      let shouldThrow = true
+      const seenB: string[] = []
+      throwingStore.subscribe('a', () => {
+        if (shouldThrow) {
+          shouldThrow = false
+          throwingStore.setValue('b', '1')
+          throw new Error('listener boom')
+        }
+      })
+      throwingStore.subscribe('b', (state) => {
+        seenB.push(state.value)
+      })
+      expect(() => throwingStore.setValue('a', '1')).toThrow('listener boom')
+      throwingStore.setValue('a', '2')
+      expect(seenB).toContain('1')
+    })
+
+    it('marks active sync validations stale and aborted when setArrayValue remaps their array', () => {
+      const store = new FormStore({ items: ['a', 'b'] })
+      const token = store.beginSyncFieldValidation('items.0')
+      store.setArrayValue('items', ['b'], [1])
+      expect(token.stale).toBe(true)
+      expect(token.aborted).toBe(true)
+      expect(store.endSyncFieldValidation(token)).toBe(true)
+
+      // Overlapping form watches track revisions per field/prefix without leaking earlier touches
+      const watch1 = store.beginFormValidationWatch()
+      const fieldTok = store.beginSyncFieldValidation('items.0')
+      store.endSyncFieldValidation(fieldTok)
+      const watch2 = store.beginFormValidationWatch()
+      const unrelatedTok = store.beginSyncFieldValidation('other')
+      store.endSyncFieldValidation(unrelatedTok)
+      expect(store.hasFormValidationBeenSuperseded(watch1, ['items.0'])).toBe(true)
+      expect(store.hasFormValidationBeenSuperseded(watch2, ['items.0'])).toBe(false)
+      store.endFormValidationWatch()
+      store.endFormValidationWatch()
+    })
   })
 })

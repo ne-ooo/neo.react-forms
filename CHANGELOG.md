@@ -36,6 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Correct Field render props, form operation names, FieldArray helpers, and Zod examples.
 - Document DevTools privacy options and the release gate.
 
+### Performance
+
+- Optimize `FormStore` hot paths with single-pass own-path reads, lazy metadata collections and deep-equality state, O(1) error count tracking, zero-clone plain-tree resets, and flat `setArrayValue()` remapping.
+- Optimize `cloneFormValue()`, primitive fast paths in `cloneSnapshotGraph()`, `copyEnumerableArrayMetadata()`, and deferred allocations inside `createLazyImmutableSnapshot()`.
+- Add synchronous validation fast paths with Proxy-backed lazy `AbortController` creation, flat validation task collection, and a 7-bit observed slice bitmask in `useForm()`.
+
 ## [1.0.0] - 2026-02-20
 
 ### Initial Release

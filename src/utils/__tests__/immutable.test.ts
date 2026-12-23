@@ -272,4 +272,80 @@ describe('createImmutableSnapshot', () => {
     expect(expression.test('NEO')).toBe(true)
     expect(Array.from(view)).toEqual([1, 2, 3])
   })
+
+  it('respects getters that delete or hide later properties during dense array and object cloning', () => {
+    const obj: Record<string, unknown> = { a: 1, b: 2 }
+    Object.defineProperty(obj, 'a', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        delete obj.b
+        return 'first'
+      },
+    })
+    const objClone = createImmutableSnapshot(obj)
+    expect(objClone).toEqual({ a: 'first' })
+    expect('b' in objClone).toBe(false)
+
+    const arr: unknown[] = ['x', 'y']
+    Object.defineProperty(arr, '0', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        delete arr[1]
+        return 'zero'
+      },
+    })
+    const arrClone = createImmutableSnapshot(arr)
+    expect(arrClone[0]).toBe('zero')
+    expect(1 in arrClone).toBe(false)
+  })
+
+  it('preserves symbol properties and non-index array metadata across cloning and repeated shallow copies', () => {
+    const sym = Symbol('tag')
+    const arr = ['first'] as string[] & { custom?: string; [sym]?: number }
+    arr.custom = 'meta'
+    arr[sym] = 42
+    Object.defineProperty(arr, '__proto__', {
+      configurable: true,
+      enumerable: true,
+      value: 'own-proto-entry',
+      writable: true,
+    })
+
+    const cloned = createImmutableSnapshot(arr) as typeof arr & Record<string, unknown>
+    expect(cloned[0]).toBe('first')
+    expect(cloned.custom).toBe('meta')
+    expect(cloned[sym]).toBe(42)
+    expect(Object.getOwnPropertyDescriptor(cloned, '__proto__')?.value).toBe('own-proto-entry')
+
+    const withSym: Record<PropertyKey, unknown> = { plain: 1, [sym]: { nested: true } }
+    const symClone = createImmutableSnapshot(withSym)
+    expect(symClone[sym]).toEqual({ nested: true })
+    expect(symClone[sym]).not.toBe(withSym[sym])
+  })
+
+  it('matches Reflect.ownKeys semantics when getters toggle enumerability or add symbols mid-clone', () => {
+    const addedSym = Symbol('added')
+    const obj: Record<PropertyKey, unknown> = { a: 1 }
+    Object.defineProperty(obj, 'b', {
+      enumerable: false,
+      configurable: true,
+      value: 'revealed',
+    })
+    Object.defineProperty(obj, 'a', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        Object.defineProperty(obj, 'b', { enumerable: true })
+        obj[addedSym] = 'late-symbol'
+        return 'first'
+      },
+    })
+
+    const cloned = createImmutableSnapshot(obj)
+    expect(cloned.a).toBe('first')
+    expect(cloned.b).toBe('revealed')
+    expect(addedSym in cloned).toBe(false)
+  })
 })

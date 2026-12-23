@@ -1,0 +1,289 @@
+› Running bench
+    cache    disabled
+    command  vitest bench --run
+
+  Env: default
+Benchmarking is an experimental feature.
+Breaking changes might not follow SemVer, please pin Vitest's version when using it.
+
+ RUN  v3.2.7 /Users/tolga/Documents/Projects/neo/neo.react-forms
+
+
+ ✓ test/benchmarks/core-operations.bench.ts > Core Operations: Store Performance > 10 fields 6475ms
+     name                                           hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · neo.react-forms: Create store        2,245,721.50  0.0003  1.0318  0.0004  0.0005  0.0007  0.0008  0.0017  ±0.51%  1122861
+   · neo.react-forms: Set value           1,900,968.56  0.0004  0.1457  0.0005  0.0005  0.0007  0.0008  0.0010  ±0.22%   950485
+   · neo.react-forms: Get value           2,221,427.08  0.0003  0.2070  0.0005  0.0005  0.0006  0.0007  0.0009  ±0.28%  1110714
+   · neo.react-forms: Set error           2,142,899.23  0.0003  0.1957  0.0005  0.0005  0.0006  0.0007  0.0009  ±0.32%  1071450
+   · neo.react-forms: Get field state     1,830,161.80  0.0004  4.2863  0.0005  0.0005  0.0008  0.0009  0.0012  ±1.70%   915081
+   · neo.react-forms: Subscribe to field  1,522,010.91  0.0005  0.2258  0.0007  0.0007  0.0009  0.0010  0.0014  ±0.14%   761006
+   · neo.react-forms: Set value + notify  1,262,856.41  0.0006  8.4968  0.0008  0.0008  0.0014  0.0021  0.0094  ±3.35%   631429
+   · neo.react-forms: Reset form          1,442,867.74  0.0006  0.1938  0.0007  0.0007  0.0010  0.0011  0.0014  ±0.27%   721435
+
+ ✓ test/benchmarks/core-operations.bench.ts > Core Operations: Store Performance > 30 fields 5329ms
+     name                                         hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · neo.react-forms: Create store        603,095.80  0.0013  6.3584  0.0017  0.0015  0.0022  0.0026  0.0036  ±3.32%   301548
+   · neo.react-forms: Set value           589,967.46  0.0015  0.9539  0.0017  0.0017  0.0022  0.0025  0.0037  ±0.62%   294984
+   · neo.react-forms: Get value           807,165.62  0.0011  0.1950  0.0012  0.0012  0.0017  0.0019  0.0025  ±0.32%   403583
+   · neo.react-forms: Set error           779,465.47  0.0011  0.1670  0.0013  0.0013  0.0016  0.0016  0.0021  ±0.30%   389733
+   · neo.react-forms: Get field state     759,154.46  0.0012  0.1776  0.0013  0.0013  0.0017  0.0020  0.0025  ±0.28%   379578
+   · neo.react-forms: Subscribe to field  679,634.96  0.0013  0.1730  0.0015  0.0015  0.0019  0.0022  0.0029  ±0.14%   339818
+   · neo.react-forms: Set value + notify  536,966.05  0.0016  0.1981  0.0019  0.0019  0.0024  0.0027  0.0037  ±0.31%   268484
+   · neo.react-forms: Reset form          546,067.11  0.0016  0.2056  0.0018  0.0018  0.0023  0.0026  0.0034  ±0.35%   273034
+
+ ✓ test/benchmarks/core-operations.bench.ts > Core Operations: Store Performance > 100 fields 4964ms
+     name                                         hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · neo.react-forms: Create store        189,654.83  0.0048  0.1850  0.0053  0.0053  0.0059  0.0063  0.0101  ±0.38%    94828
+   · neo.react-forms: Set value           158,939.69  0.0060  0.1562  0.0063  0.0063  0.0070  0.0074  0.0105  ±0.21%    79470
+   · neo.react-forms: Get value           211,408.30  0.0044  0.1945  0.0047  0.0047  0.0051  0.0053  0.0080  ±0.32%   105705
+   · neo.react-forms: Set error           208,785.64  0.0045  0.1724  0.0048  0.0048  0.0053  0.0061  0.0079  ±0.30%   104393
+   · neo.react-forms: Get field state     202,051.26  0.0044  0.3160  0.0049  0.0049  0.0066  0.0074  0.0193  ±0.43%   101026
+   · neo.react-forms: Subscribe to field  202,486.64  0.0047  0.1243  0.0049  0.0050  0.0053  0.0056  0.0075  ±0.19%   101244
+   · neo.react-forms: Set value + notify  154,283.96  0.0062  0.1643  0.0065  0.0065  0.0068  0.0072  0.0219  ±0.19%    77142
+   · neo.react-forms: Reset form          151,925.84  0.0060  0.7807  0.0066  0.0065  0.0091  0.0142  0.0417  ±0.48%    75963
+
+ ✓ test/benchmarks/core-operations.bench.ts > Core Operations: Subscription Performance 1839ms
+     name                                                             hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · neo.react-forms: 100 subscribers to single field         160,463.86  0.0055  0.2270  0.0062  0.0063  0.0071  0.0075  0.0147  ±0.36%    80232
+   · neo.react-forms: 100 fields with 1 subscriber each        27,889.13  0.0342  0.2471  0.0359  0.0357  0.0388  0.0465  0.1608  ±0.30%    13945
+   · neo.react-forms: Field isolation (no re-render cascade)  100,427.09  0.0093  0.2081  0.0100  0.0100  0.0108  0.0121  0.0492  ±0.30%    50214
+
+ ✓ test/benchmarks/core-operations.bench.ts > Core Operations: Array Metadata Remapping 1257ms
+     name                                                       hz      min      max     mean      p75      p99     p995     p999     rme  samples
+   · neo.react-forms: Remove first of 1000 indexed fields   444.61   2.0331   2.8442   2.2492   2.3463   2.6923   2.7181   2.8442  ±0.99%      223
+   · neo.react-forms: Remove first of 5000 indexed fields  70.8137  12.4886  27.3966  14.1216  13.5224  27.3966  27.3966  27.3966  ±7.17%       36
+
+ ✓ test/benchmarks/core-operations.bench.ts > Core Operations: Validation Performance 2326ms
+     name                                              hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · neo.react-forms: Validate single field  4,763,757.81  0.0001  0.1313  0.0002  0.0002  0.0003  0.0004  0.0004  ±0.22%  2381879
+   · neo.react-forms: Validate 10 fields       900,121.33  0.0010  0.2582  0.0011  0.0011  0.0015  0.0017  0.0038  ±0.43%   450061
+   · neo.react-forms: Validate 100 fields       68,847.77  0.0135  0.2515  0.0145  0.0145  0.0167  0.0177  0.0340  ±0.28%    34424
+
+ ✓ test/benchmarks/core-operations.bench.ts > Core Operations: Memory Efficiency 1209ms
+     name                                                    hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · neo.react-forms: Create and destroy 1000 stores   5,949.49  0.1620  0.3217  0.1681  0.1670  0.2380  0.2609  0.2861  ±0.26%     2975
+   · neo.react-forms: 1000 subscribers lifecycle      20,993.58  0.0446  0.2251  0.0476  0.0479  0.0507  0.0573  0.1443  ±0.21%    10497
+
+ ✓ test/benchmarks/react-rendering.bench.tsx > React Rendering: Form Initialization 5469ms
+     name                                               hz     min      max    mean     p75     p99    p995    p999      rme  samples
+   · neo.react-forms: Initialize 10-field form   22,155.22  0.0253  12.0158  0.0451  0.0288  0.1011  0.1198  3.8307  ±10.63%    11078
+   · Formik: Initialize 10-field form            25,490.75  0.0232   5.0853  0.0392  0.0257  0.0740  0.1111  3.7882   ±9.33%    12746
+   · React Hook Form: Initialize 10-field form   22,903.43  0.0275   7.9289  0.0437  0.0299  0.0675  0.1255  3.3582   ±8.94%    11452
+   · neo.react-forms: Initialize 30-field form   24,799.45  0.0265   4.2619  0.0403  0.0282  0.0593  0.0895  3.2985   ±8.39%    12400
+   · Formik: Initialize 30-field form            24,615.77  0.0253   4.3212  0.0406  0.0274  0.0607  0.0936  3.5585   ±8.90%    12308
+   · React Hook Form: Initialize 30-field form   21,889.28  0.0308   3.8735  0.0457  0.0330  0.0681  0.1327  3.0135   ±7.71%    10945
+   · neo.react-forms: Initialize 100-field form  23,033.82  0.0299   3.5712  0.0434  0.0320  0.0679  0.1202  2.8191   ±7.20%    11517
+   · Formik: Initialize 100-field form           22,232.12  0.0307   3.6156  0.0450  0.0327  0.0670  0.1042  2.8982   ±7.47%    11169
+   · React Hook Form: Initialize 100-field form  17,887.51  0.0387   3.7743  0.0559  0.0415  0.0825  0.2807  3.0456   ±7.32%     8944
+
+ ✓ test/benchmarks/react-rendering.bench.tsx > React Rendering: Field Updates 1823ms
+     name                                                     hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · neo.react-forms: Update single field (10 fields)  26,005.91  0.0260  3.8453  0.0385  0.0277  0.0571  0.0820  2.9650  ±7.70%    13003
+   · Formik: Update single field (10 fields)           22,977.70  0.0291  4.4230  0.0435  0.0313  0.0663  0.1011  2.9257  ±7.76%    11489
+   · React Hook Form: Update single field (10 fields)  21,523.28  0.0294  4.5655  0.0465  0.0317  0.0820  0.1400  3.5671  ±8.83%    10762
+
+ ✓ test/benchmarks/react-rendering.bench.tsx > React Rendering: Multiple Updates 1843ms
+     name                                                   hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · neo.react-forms: Update 10 fields sequentially  22,615.27  0.0286  4.5300  0.0442  0.0305  0.0789  0.1044  3.6633  ±8.73%    11308
+   · Formik: Update 10 fields sequentially           16,246.93  0.0387  4.2559  0.0616  0.0433  0.1223  0.4265  3.6195  ±8.17%     8124
+   · React Hook Form: Update 10 fields sequentially  17,511.58  0.0345  6.2132  0.0571  0.0375  0.1089  0.1471  4.1847  ±9.20%     8756
+
+ ✓ test/benchmarks/react-rendering.bench.tsx > React Rendering: Validation Performance 1830ms
+     name                                                              hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · neo.react-forms: Validate one field on change (10 fields)  73,576.89  0.0036  0.3830  0.0136  0.0133  0.0161  0.0193  0.0300  ±0.35%    36789
+   · Formik: Validate one field on change (10 fields)           51,304.37  0.0093  0.5980  0.0195  0.0199  0.0234  0.0282  0.0450  ±0.77%    25653
+   · React Hook Form: Validate one field on change (10 fields)  64,431.50  0.0052  0.4210  0.0155  0.0159  0.0283  0.0343  0.0673  ±0.47%    32216
+
+ ✓ test/benchmarks/react-rendering.bench.tsx > React Rendering: Nested Field Validation Scaling 2461ms
+     name                                                          hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · neo.react-forms: Validate users.0.email in 100 rows    73,392.07  0.0030  0.4659  0.0136  0.0134  0.0209  0.0255  0.0484  ±0.38%    36697
+   · neo.react-forms: Validate users.0.email in 1000 rows   45,113.18  0.0033  0.7562  0.0222  0.0232  0.0845  0.0973  0.1550  ±1.01%    22557
+   · neo.react-forms: Validate users.0.email in 5000 rows   41,489.45  0.0043  0.8499  0.0241  0.0249  0.0920  0.1192  0.3013  ±1.23%    20745
+   · neo.react-forms: Validate users.0.email in 10000 rows  44,356.30  0.0072  1.3460  0.0225  0.0214  0.1031  0.1498  0.2596  ±1.37%    22179
+
+ ✓ test/benchmarks/react-rendering.bench.tsx > React Rendering: Form Reset 1883ms
+     name                                         hz     min      max    mean     p75     p99     p995     p999      rme  samples
+   · neo.react-forms: Reset 30-field form  11,645.26  0.0447  13.2084  0.0859  0.0640  0.2252   0.6602   4.7710   ±9.92%     5823
+   · Formik: Reset 30-field form            3,289.30  0.1037  26.7962  0.3040  0.1515  4.9395   7.5415  22.6391  ±21.51%     1645
+   · React Hook Form: Reset 30-field form   2,739.76  0.0940  36.5575  0.3650  0.1025  9.7685  19.1294  34.0105  ±31.46%     1379
+stdout | unknown test
+Runtime: Node.js 24.22.1, darwin/arm64
+
+
+ ✓ test/benchmarks/unchanged-values.bench.ts > Unchanged scalar updates 6831ms
+     name                                                       hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · 100 flat fields                                 25,750,956.82  0.0000  0.0324  0.0000  0.0000  0.0001  0.0001  0.0001  ±0.07%  7725288
+   · 1000 flat fields                                25,696,481.19  0.0000  0.0332  0.0000  0.0000  0.0000  0.0001  0.0001  ±0.05%  7708945
+   · 10000 flat fields                               24,559,734.29  0.0000  0.0250  0.0000  0.0000  0.0001  0.0001  0.0001  ±0.07%  7367921
+   · one unchanged item in a 10k-item array           6,658,215.51  0.0001  0.0202  0.0002  0.0002  0.0002  0.0002  0.0003  ±0.03%  1997465
+   · batch 100 unchanged fields in a 1k-field store     207,860.96  0.0042  0.3488  0.0048  0.0047  0.0069  0.0118  0.0275  ±0.49%    62359
+
+ ✓ test/benchmarks/unchanged-values.bench.ts > Changed updates and construction 887ms
+     name                                            hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · change one field in a 1k-field store  1,056,512.68  0.0006  0.9873  0.0009  0.0008  0.0018  0.0057  0.0175  ±2.51%   316954
+   · create a 1k-field store                   8,542.23  0.0977  1.4311  0.1171  0.1143  0.3657  0.4187  0.5178  ±1.52%     2563
+
+ ✓ test/benchmarks/large-forms.bench.tsx > Large Forms: 30 Fields 3662ms
+     name                                                   hz     min      max    mean     p75     p99    p995    p999      rme  samples
+   · neo.react-forms: Create 30-field form           20,920.39  0.0266   9.0812  0.0478  0.0305  0.1062  0.1384  4.1505  ±10.05%    10466
+   · Formik: Create 30-field form                    21,722.05  0.0254   7.4001  0.0460  0.0335  0.1042  0.1612  4.0973   ±9.67%    10930
+   · React Hook Form: Create 30-field form           11,323.59  0.0333  18.7252  0.0883  0.0488  0.3068  2.1722  8.2308  ±15.17%     5662
+   · neo.react-forms: Update field in 30-field form  18,423.92  0.0267   6.0305  0.0543  0.0396  0.1312  0.2395  4.7003   ±9.80%     9212
+   · Formik: Update field in 30-field form           19,721.56  0.0330   4.3168  0.0507  0.0365  0.0974  0.1605  3.4175   ±8.02%     9861
+   · React Hook Form: Update field in 30-field form  20,735.82  0.0312   4.4968  0.0482  0.0334  0.0738  0.1387  3.5744   ±8.64%    10379
+
+ ✓ test/benchmarks/large-forms.bench.tsx > Large Forms: 100 Fields > Equivalent full-form validation 1822ms
+     name                                                  hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · neo.react-forms: Validate 100 required fields  41,400.71  0.0143  0.3047  0.0242  0.0240  0.0306  0.0351  0.1695  ±0.40%    20701
+   · Formik: Validate 100 required fields           30,813.84  0.0227  0.4262  0.0325  0.0320  0.0417  0.0575  0.3612  ±0.75%    15407
+   · React Hook Form: Validate 100 required fields  22,593.38  0.0333  0.2722  0.0443  0.0439  0.0550  0.0601  0.2210  ±0.42%    11297
+
+ ✓ test/benchmarks/large-forms.bench.tsx > Large Forms: 100 Fields 5452ms
+     name                                                    hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · neo.react-forms: Create 100-field form           22,691.92  0.0296  4.0157  0.0441  0.0315  0.0673  0.1046  3.0855  ±7.92%    11346
+   · Formik: Create 100-field form                    19,644.11  0.0319  5.2839  0.0509  0.0340  0.1143  0.1224  3.8212  ±8.32%     9830
+   · React Hook Form: Create 100-field form           18,017.00  0.0382  3.8951  0.0555  0.0407  0.0846  0.1681  3.1159  ±7.54%     9009
+   · neo.react-forms: Update field in 100-field form  22,222.90  0.0301  4.0757  0.0450  0.0323  0.0695  0.1061  3.0724  ±7.82%    11112
+   · Formik: Update field in 100-field form           14,451.15  0.0530  3.3988  0.0692  0.0557  0.1182  1.8540  2.4467  ±5.68%     7226
+   · React Hook Form: Update field in 100-field form  15,971.66  0.0424  5.6942  0.0626  0.0447  0.1345  0.2528  3.0627  ±7.35%     7986
+
+ ✓ test/benchmarks/large-forms.bench.tsx > Large Forms: 500 Fields 3625ms
+     name                                                    hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · neo.react-forms: Create 500-field form           14,052.59  0.0527  3.1398  0.0712  0.0555  0.1376  2.3806  2.6907  ±6.24%     7027
+   · Formik: Create 500-field form                    12,142.84  0.0665  2.9376  0.0824  0.0693  0.1467  2.1573  2.3476  ±5.04%     6072
+   · React Hook Form: Create 500-field form            8,949.96  0.0880  3.0620  0.1117  0.0917  0.2248  2.4297  2.6937  ±5.58%     4478
+   · neo.react-forms: Update field in 500-field form   9,410.32  0.0831  2.3198  0.1063  0.0887  1.1320  1.1958  1.4098  ±3.73%     4706
+   · Formik: Update field in 500-field form            3,733.58  0.2241  2.3884  0.2678  0.2400  1.0726  1.1873  1.7365  ±2.56%     1867
+   · React Hook Form: Update field in 500-field form   5,361.05  0.1535  2.5068  0.1865  0.1635  0.9397  1.0920  1.2148  ±2.75%     2681
+
+ ✓ test/benchmarks/large-forms.bench.tsx > Large Forms: Sequential Updates 1878ms
+     name                                           hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · neo.react-forms: 30 sequential updates  15,959.00  0.0422  5.2147  0.0627  0.0455  0.1354  0.1908  3.0120  ±7.06%     8008
+   · Formik: 30 sequential updates            9,004.94  0.0969  2.5692  0.1111  0.1005  0.1811  1.6241  2.0035  ±3.37%     4518
+   · React Hook Form: 30 sequential updates  11,959.54  0.0603  5.3605  0.0836  0.0640  0.1527  2.3867  3.3142  ±6.39%     5980
+
+ ✓ test/benchmarks/release-gate.bench.ts > Release benchmark smoke gate 2446ms
+     name                                                               hz     min     max    mean     p75     p99    p995    p999      rme  samples
+   · create a 100-field store                                   191,581.72  0.0048  0.0732  0.0052  0.0052  0.0059  0.0066  0.0325   ±0.17%    95791
+   · update one field with 100 isolated subscriptions            31,702.20  0.0280  2.6375  0.0315  0.0305  0.0803  0.0876  0.1811   ±1.26%    15852
+   · batch 100 field updates into one transaction                26,149.40  0.0336  2.2443  0.0382  0.0365  0.0991  0.1112  0.1891   ±1.04%    13075
+   · update one item under a 20k-item React field subscription   44,598.95  0.0098  4.3060  0.0224  0.0144  0.0200  0.0235  3.5157  ±10.01%    22300
+
+ BENCH  Summary
+
+  neo.react-forms: Create store - test/benchmarks/core-operations.bench.ts > Core Operations: Store Performance > 10 fields
+    1.01x faster than neo.react-forms: Get value
+    1.05x faster than neo.react-forms: Set error
+    1.18x faster than neo.react-forms: Set value
+    1.23x faster than neo.react-forms: Get field state
+    1.48x faster than neo.react-forms: Subscribe to field
+    1.56x faster than neo.react-forms: Reset form
+    1.78x faster than neo.react-forms: Set value + notify
+
+  neo.react-forms: Get value - test/benchmarks/core-operations.bench.ts > Core Operations: Store Performance > 30 fields
+    1.04x faster than neo.react-forms: Set error
+    1.06x faster than neo.react-forms: Get field state
+    1.19x faster than neo.react-forms: Subscribe to field
+    1.34x faster than neo.react-forms: Create store
+    1.37x faster than neo.react-forms: Set value
+    1.48x faster than neo.react-forms: Reset form
+    1.50x faster than neo.react-forms: Set value + notify
+
+  neo.react-forms: Get value - test/benchmarks/core-operations.bench.ts > Core Operations: Store Performance > 100 fields
+    1.01x faster than neo.react-forms: Set error
+    1.04x faster than neo.react-forms: Subscribe to field
+    1.05x faster than neo.react-forms: Get field state
+    1.11x faster than neo.react-forms: Create store
+    1.33x faster than neo.react-forms: Set value
+    1.37x faster than neo.react-forms: Set value + notify
+    1.39x faster than neo.react-forms: Reset form
+
+  neo.react-forms: 100 subscribers to single field - test/benchmarks/core-operations.bench.ts > Core Operations: Subscription Performance
+    1.60x faster than neo.react-forms: Field isolation (no re-render cascade)
+    5.75x faster than neo.react-forms: 100 fields with 1 subscriber each
+
+  neo.react-forms: Remove first of 1000 indexed fields - test/benchmarks/core-operations.bench.ts > Core Operations: Array Metadata Remapping
+    6.28x faster than neo.react-forms: Remove first of 5000 indexed fields
+
+  neo.react-forms: Validate single field - test/benchmarks/core-operations.bench.ts > Core Operations: Validation Performance
+    5.29x faster than neo.react-forms: Validate 10 fields
+    69.19x faster than neo.react-forms: Validate 100 fields
+
+  neo.react-forms: 1000 subscribers lifecycle - test/benchmarks/core-operations.bench.ts > Core Operations: Memory Efficiency
+    3.53x faster than neo.react-forms: Create and destroy 1000 stores
+
+  Formik: Create 30-field form - test/benchmarks/large-forms.bench.tsx > Large Forms: 30 Fields
+    1.04x faster than neo.react-forms: Create 30-field form
+    1.05x faster than React Hook Form: Update field in 30-field form
+    1.10x faster than Formik: Update field in 30-field form
+    1.18x faster than neo.react-forms: Update field in 30-field form
+    1.92x faster than React Hook Form: Create 30-field form
+
+  neo.react-forms: Create 100-field form - test/benchmarks/large-forms.bench.tsx > Large Forms: 100 Fields
+    1.02x faster than neo.react-forms: Update field in 100-field form
+    1.16x faster than Formik: Create 100-field form
+    1.26x faster than React Hook Form: Create 100-field form
+    1.42x faster than React Hook Form: Update field in 100-field form
+    1.57x faster than Formik: Update field in 100-field form
+
+  neo.react-forms: Validate 100 required fields - test/benchmarks/large-forms.bench.tsx > Large Forms: 100 Fields > Equivalent full-form validation
+    1.34x faster than Formik: Validate 100 required fields
+    1.83x faster than React Hook Form: Validate 100 required fields
+
+  neo.react-forms: Create 500-field form - test/benchmarks/large-forms.bench.tsx > Large Forms: 500 Fields
+    1.16x faster than Formik: Create 500-field form
+    1.49x faster than neo.react-forms: Update field in 500-field form
+    1.57x faster than React Hook Form: Create 500-field form
+    2.62x faster than React Hook Form: Update field in 500-field form
+    3.76x faster than Formik: Update field in 500-field form
+
+  neo.react-forms: 30 sequential updates - test/benchmarks/large-forms.bench.tsx > Large Forms: Sequential Updates
+    1.33x faster than React Hook Form: 30 sequential updates
+    1.77x faster than Formik: 30 sequential updates
+
+  Formik: Initialize 10-field form - test/benchmarks/react-rendering.bench.tsx > React Rendering: Form Initialization
+    1.03x faster than neo.react-forms: Initialize 30-field form
+    1.04x faster than Formik: Initialize 30-field form
+    1.11x faster than neo.react-forms: Initialize 100-field form
+    1.11x faster than React Hook Form: Initialize 10-field form
+    1.15x faster than Formik: Initialize 100-field form
+    1.15x faster than neo.react-forms: Initialize 10-field form
+    1.16x faster than React Hook Form: Initialize 30-field form
+    1.43x faster than React Hook Form: Initialize 100-field form
+
+  neo.react-forms: Update single field (10 fields) - test/benchmarks/react-rendering.bench.tsx > React Rendering: Field Updates
+    1.13x faster than Formik: Update single field (10 fields)
+    1.21x faster than React Hook Form: Update single field (10 fields)
+
+  neo.react-forms: Update 10 fields sequentially - test/benchmarks/react-rendering.bench.tsx > React Rendering: Multiple Updates
+    1.29x faster than React Hook Form: Update 10 fields sequentially
+    1.39x faster than Formik: Update 10 fields sequentially
+
+  neo.react-forms: Validate one field on change (10 fields) - test/benchmarks/react-rendering.bench.tsx > React Rendering: Validation Performance
+    1.14x faster than React Hook Form: Validate one field on change (10 fields)
+    1.43x faster than Formik: Validate one field on change (10 fields)
+
+  neo.react-forms: Validate users.0.email in 100 rows - test/benchmarks/react-rendering.bench.tsx > React Rendering: Nested Field Validation Scaling
+    1.63x faster than neo.react-forms: Validate users.0.email in 1000 rows
+    1.65x faster than neo.react-forms: Validate users.0.email in 10000 rows
+    1.77x faster than neo.react-forms: Validate users.0.email in 5000 rows
+
+  neo.react-forms: Reset 30-field form - test/benchmarks/react-rendering.bench.tsx > React Rendering: Form Reset
+    3.54x faster than Formik: Reset 30-field form
+    4.25x faster than React Hook Form: Reset 30-field form
+
+  create a 100-field store - test/benchmarks/release-gate.bench.ts > Release benchmark smoke gate
+    4.30x faster than update one item under a 20k-item React field subscription
+    6.04x faster than update one field with 100 isolated subscriptions
+    7.33x faster than batch 100 field updates into one transaction
+
+  100 flat fields - test/benchmarks/unchanged-values.bench.ts > Unchanged scalar updates
+    1.00x faster than 1000 flat fields
+    1.05x faster than 10000 flat fields
+    3.87x faster than one unchanged item in a 10k-item array
+    123.89x faster than batch 100 unchanged fields in a 1k-field store
+
+  change one field in a 1k-field store - test/benchmarks/unchanged-values.bench.ts > Changed updates and construction
+    123.68x faster than create a 1k-field store
+
+✓ bench · success in 65.75s

@@ -1,6 +1,7 @@
 import type { DeepReadonly } from '../types.js'
 
 const enumerableArrayMetadataKeys = new WeakMap<object, readonly PropertyKey[]>()
+const EMPTY_PROPERTY_KEYS: readonly PropertyKey[] = Object.freeze([])
 
 /** Internal facts collected during the existing ingress clone traversal. */
 export interface FormValueGraphInfo {
@@ -8,11 +9,17 @@ export interface FormValueGraphInfo {
 }
 
 function isCanonicalArrayIndex(key: PropertyKey): boolean {
-  return (
-    typeof key === 'string' &&
-    /^(0|[1-9]\d*)$/.test(key) &&
-    Number(key) <= 4_294_967_294
-  )
+  if (typeof key !== 'string') return false
+  const len = key.length
+  if (len === 0 || len > 10) return false
+  const first = key.charCodeAt(0)
+  if (first === 48) return len === 1
+  if (first < 49 || first > 57) return false
+  for (let i = 1; i < len; i++) {
+    const c = key.charCodeAt(i)
+    if (c < 48 || c > 57) return false
+  }
+  return len < 10 || Number(key) <= 4_294_967_294
 }
 
 function acceptsIntrinsicReceiver(
@@ -333,6 +340,12 @@ export function copyEnumerableArrayMetadata(
   target: unknown[]
 ): void {
   const keys = readEnumerableArrayMetadataKeys(source)
+  if (keys.length === 0) {
+    if (!enumerableArrayMetadataKeys.has(target)) {
+      enumerableArrayMetadataKeys.set(target, EMPTY_PROPERTY_KEYS)
+    }
+    return
+  }
   for (const key of keys) {
     Object.defineProperty(target, key, {
       configurable: true,
@@ -341,8 +354,11 @@ export function copyEnumerableArrayMetadata(
       writable: true,
     })
   }
-  const targetKeys = enumerableArrayMetadataKeys.get(target) ?? []
-  enumerableArrayMetadataKeys.set(target, Array.from(new Set([...targetKeys, ...keys])))
+  const targetKeys = enumerableArrayMetadataKeys.get(target) ?? EMPTY_PROPERTY_KEYS
+  enumerableArrayMetadataKeys.set(
+    target,
+    targetKeys.length === 0 ? keys : Array.from(new Set([...targetKeys, ...keys]))
+  )
 }
 
 /** @internal Track a non-index property added by an immutable path update. */
@@ -621,31 +637,44 @@ function cloneSnapshotGraph(
   }
 
   const prototype = Object.getPrototypeOf(value)
-  const clone: Record<PropertyKey, unknown> | unknown[] = Array.isArray(value)
+  const isArray = Array.isArray(value)
+  const clone: Record<PropertyKey, unknown> | unknown[] = isArray
     ? new Array(value.length)
-    : Object.create(prototype) as Record<PropertyKey, unknown>
+    : prototype === Object.prototype
+      ? {}
+      : (Object.create(prototype) as Record<PropertyKey, unknown>)
   const canAssignDirectly =
-    Array.isArray(value) || prototype === Object.prototype || prototype === null
+    isArray || prototype === Object.prototype || prototype === null
   clones.set(value, clone)
   const ownKeys = Reflect.ownKeys(value)
-  if (Array.isArray(value)) {
-    const metadataKeys = ownKeys.filter(
-      (key) =>
+  if (isArray) {
+    let metadataKeys: PropertyKey[] | undefined
+    for (let i = 0; i < ownKeys.length; i++) {
+      const key = ownKeys[i]!
+      if (
         !isCanonicalArrayIndex(key) &&
         Object.prototype.propertyIsEnumerable.call(value, key)
-    )
-    // Shallow array copies call slice(), which can throw with these overrides.
-    if (graph && metadataKeys.some((key) => key === 'slice' || key === 'constructor')) {
-      graph.isPlainTree = false
+      ) {
+        ;(metadataKeys ??= []).push(key)
+        if (graph && (key === 'slice' || key === 'constructor')) {
+          graph.isPlainTree = false
+        }
+      }
     }
-    enumerableArrayMetadataKeys.set(value, metadataKeys)
-    enumerableArrayMetadataKeys.set(clone, metadataKeys)
+    const storedMetadata = metadataKeys ?? EMPTY_PROPERTY_KEYS
+    enumerableArrayMetadataKeys.set(value, storedMetadata)
+    enumerableArrayMetadataKeys.set(clone, storedMetadata)
   }
-  for (const key of ownKeys) {
+  for (let i = 0; i < ownKeys.length; i++) {
+    const key = ownKeys[i]!
     const descriptor = Object.getOwnPropertyDescriptor(value, key)
     if (!descriptor?.enumerable) continue
     const entry = 'value' in descriptor ? descriptor.value : Reflect.get(value, key)
-    const clonedEntry = cloneSnapshotGraph(entry, clones, graph)
+    const clonedEntry =
+      entry === null ||
+      (typeof entry !== 'object' && typeof entry !== 'symbol' && typeof entry !== 'function')
+        ? entry
+        : cloneSnapshotGraph(entry, clones, graph)
     if (canAssignDirectly && key !== '__proto__') {
       ;(clone as Record<PropertyKey, unknown>)[key] = clonedEntry
     } else {
@@ -664,6 +693,10 @@ function cloneSnapshotGraph(
  * Clone a supported form-value graph without freezing the result.
  */
 export function cloneFormValue<Value>(value: Value, graph?: FormValueGraphInfo): Value {
+  if (typeof value === 'symbol' || typeof value === 'function') {
+    throw new TypeError('Form values cannot contain symbols or functions')
+  }
+  if (value === null || typeof value !== 'object') return value
   return cloneSnapshotGraph(value, new WeakMap<object, unknown>(), graph) as Value
 }
 
@@ -680,44 +713,58 @@ export function createLazyImmutableSnapshot<Value extends object>(
     return createImmutableSnapshot(value)
   }
 
-  const snapshots = new WeakMap<object, unknown>()
-  const lazyViews = new Set<object>()
+  let snapshots: WeakMap<object, unknown> | undefined
+  let lazyViews: Set<object> | undefined
 
-  const snapshotObject = (source: object): unknown => {
-    const cached = snapshots.get(source)
-    if (cached !== undefined) return cached
+  const snapshotObject = (source: object, isRoot: boolean): unknown => {
+    if (snapshots) {
+      const cached = snapshots.get(source)
+      if (cached !== undefined) return cached
+    }
 
-    const sourcePrototype = Object.getPrototypeOf(source)
+    const sourcePrototype = isRoot ? prototype : Object.getPrototypeOf(source)
     if (
       !Array.isArray(source) &&
       sourcePrototype !== Object.prototype &&
       sourcePrototype !== null
     ) {
+      snapshots ??= new WeakMap<object, unknown>()
       const clone = cloneSnapshotGraph(source, snapshots)
       const seen = new WeakSet<object>()
-      for (const lazyView of lazyViews) seen.add(lazyView)
+      if (lazyViews) {
+        for (const lazyView of lazyViews) seen.add(lazyView)
+      }
       freezeSnapshot(clone, seen)
       return clone
     }
 
-    const branches = new Map<PropertyKey, unknown>()
-    const proxyTarget = Array.isArray(source)
+    let branches: Map<PropertyKey, unknown> | undefined
+    const isArray = Array.isArray(source)
+    const proxyTarget = isArray
       ? []
-      : Object.create(sourcePrototype) as object
+      : sourcePrototype === Object.prototype
+        ? {}
+        : (Object.create(sourcePrototype) as object)
     let snapshot!: object
 
     const readBranch = (key: PropertyKey): unknown => {
-      if (branches.has(key)) return branches.get(key)
+      if (branches && branches.has(key)) return branches.get(key)
 
       const descriptor = Object.getOwnPropertyDescriptor(source, key)
       if (!descriptor?.enumerable) return Reflect.get(source, key)
       const branch =
         'value' in descriptor ? descriptor.value : Reflect.get(source, key)
-      const exposed =
-        branch !== null && typeof branch === 'object'
-          ? snapshotObject(branch)
-          : branch
-      branches.set(key, exposed)
+      let exposed: unknown = branch
+      if (branch !== null && typeof branch === 'object') {
+        if (!snapshots) {
+          snapshots = new WeakMap<object, unknown>()
+          snapshots.set(source, snapshot)
+          lazyViews = new Set<object>()
+          lazyViews.add(snapshot)
+        }
+        exposed = snapshotObject(branch, false)
+      }
+      ;(branches ??= new Map<PropertyKey, unknown>()).set(key, exposed)
       return exposed
     }
 
@@ -731,10 +778,10 @@ export function createLazyImmutableSnapshot<Value extends object>(
         const keys = Reflect.ownKeys(source).filter((key) =>
           Object.prototype.propertyIsEnumerable.call(source, key)
         )
-        return Array.isArray(proxyTarget) ? ['length', ...keys] : keys
+        return isArray ? ['length', ...keys] : keys
       },
       getOwnPropertyDescriptor: (target, key) => {
-        if (Array.isArray(target) && key === 'length') {
+        if (isArray && key === 'length') {
           return Object.getOwnPropertyDescriptor(target, key)
         }
         const descriptor = Object.getOwnPropertyDescriptor(source, key)
@@ -762,12 +809,14 @@ export function createLazyImmutableSnapshot<Value extends object>(
         throw new TypeError('Form snapshots are read-only')
       },
     })
-    snapshots.set(source, snapshot)
-    lazyViews.add(snapshot)
+    if (snapshots) {
+      snapshots.set(source, snapshot)
+      lazyViews!.add(snapshot)
+    }
     return snapshot
   }
 
-  return snapshotObject(value) as DeepReadonly<Value>
+  return snapshotObject(value, true) as DeepReadonly<Value>
 }
 
 /**

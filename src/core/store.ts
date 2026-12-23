@@ -40,6 +40,13 @@ export type FormStoreSlice =
 type StoreSubscriptionCallback = (changedSlices: ReadonlySet<FormStoreSlice>) => void
 type InternalFieldSubscriptionCallback = () => void
 
+/** @internal Token tracking per-field staleness for a synchronous validation. */
+export interface SyncValidationToken {
+  readonly name: string
+  stale: boolean
+  aborted: boolean
+}
+
 interface SubscriptionNode {
   children: Map<string, SubscriptionNode>
   path?: string
@@ -60,14 +67,28 @@ function createSubscriptionNode(): SubscriptionNode {
  * getValueByPath({ user: { name: "John" } }, "user.name") // "John"
  */
 export function getValueByPath<T>(obj: T, path: string): unknown {
-  const keys = path.split('.')
-  let value: unknown = obj
+  if (obj === null || obj === undefined || typeof obj !== 'object') {
+    return undefined
+  }
+  const firstDot = path.indexOf('.')
+  if (firstDot === -1) {
+    return (obj as Record<string, unknown>)[path]
+  }
 
-  for (const key of keys) {
+  let value: unknown = (obj as Record<string, unknown>)[path.slice(0, firstDot)]
+  let start = firstDot + 1
+  const len = path.length
+
+  while (start <= len) {
     if (value === null || value === undefined || typeof value !== 'object') {
       return undefined
     }
-    value = (value as Record<string, unknown>)[key]
+    const nextDot = path.indexOf('.', start)
+    if (nextDot === -1) {
+      return (value as Record<string, unknown>)[path.slice(start)]
+    }
+    value = (value as Record<string, unknown>)[path.slice(start, nextDot)]
+    start = nextDot + 1
   }
 
   return value
@@ -118,6 +139,26 @@ function cloneShallowContainer(
  * // { user: { name: "Jane" } }
  */
 export function setValueByPath<T>(obj: T, path: string, value: unknown): T {
+  const firstDot = path.indexOf('.')
+  if (firstDot === -1) {
+    if (!path) return obj
+    if (path === '__proto__' || path === 'prototype' || path === 'constructor') {
+      throw new Error(`Unsafe form field path: ${path}`)
+    }
+    if (Array.isArray(obj) && !isCanonicalArrayIndex(path)) {
+      throw new Error(`Invalid array index in form field path: ${path}`)
+    }
+    const clone: Record<PropertyKey, unknown> | unknown[] =
+      obj !== null && typeof obj === 'object'
+        ? cloneShallowContainer(obj)
+        : isCanonicalArrayIndex(path)
+          ? []
+          : {}
+    ;(clone as Record<string, unknown>)[path] = value
+    if (Array.isArray(clone)) registerEnumerableArrayMetadataKey(clone, path)
+    return clone as T
+  }
+
   const keys = path.split('.')
   if (keys.length === 0 || keys.some((key) => !key)) {
     return obj
@@ -181,20 +222,70 @@ function isPrimitiveValue(value: unknown): boolean {
   return value === null || (typeof value !== 'object' && typeof value !== 'function')
 }
 
-/** Match only existing, valid own paths; missing undefined values are writes. */
-function hasOwnValueByPath(value: unknown, path: string): boolean {
-  for (const key of path.split('.')) {
+const MISSING_PATH = Symbol('missing-path')
+
+function parseCanonicalArrayIndex(key: string): number {
+  const len = key.length
+  if (len === 0 || len > 10) return -1
+  const first = key.charCodeAt(0)
+  if (first === 48) return len === 1 ? 0 : -1
+  if (first < 49 || first > 57) return -1
+  let value = first - 48
+  for (let i = 1; i < len; i++) {
+    const c = key.charCodeAt(i)
+    if (c < 48 || c > 57) return -1
+    value = value * 10 + (c - 48)
+  }
+  return value <= 4_294_967_294 ? value : -1
+}
+
+/** Match only existing, valid own paths and return the value in a single traversal. */
+function readOwnValueByPath(value: unknown, path: string): unknown {
+  const len = path.length
+  if (len === 0) return MISSING_PATH
+  const firstDot = path.indexOf('.')
+  if (firstDot === -1) {
+    if (
+      path === '__proto__' || path === 'prototype' || path === 'constructor' ||
+      value === null || typeof value !== 'object'
+    ) {
+      return MISSING_PATH
+    }
+    if (Array.isArray(value)) {
+      const idx = parseCanonicalArrayIndex(path)
+      if (idx < 0 || idx >= value.length || !Object.hasOwn(value, idx)) {
+        return MISSING_PATH
+      }
+      return value[idx]
+    }
+    if (!Object.hasOwn(value, path)) return MISSING_PATH
+    return (value as Record<string, unknown>)[path]
+  }
+
+  let start = 0
+  while (start <= len) {
+    const nextDot = path.indexOf('.', start)
+    const key = nextDot === -1 ? path.slice(start) : path.slice(start, nextDot)
     if (
       !key || key === '__proto__' || key === 'prototype' || key === 'constructor' ||
-      value === null || typeof value !== 'object' ||
-      (Array.isArray(value) && !isCanonicalArrayIndex(key)) ||
-      !Object.hasOwn(value, key)
+      value === null || typeof value !== 'object'
     ) {
-      return false
+      return MISSING_PATH
     }
-    value = (value as Record<string, unknown>)[key]
+    if (Array.isArray(value)) {
+      const idx = parseCanonicalArrayIndex(key)
+      if (idx < 0 || idx >= value.length || !Object.hasOwn(value, idx)) {
+        return MISSING_PATH
+      }
+      value = value[idx]
+    } else {
+      if (!Object.hasOwn(value, key)) return MISSING_PATH
+      value = (value as Record<string, unknown>)[key]
+    }
+    if (nextDot === -1) return value
+    start = nextDot + 1
   }
-  return true
+  return value
 }
 
 interface EqualityBucketContext {
@@ -384,11 +475,17 @@ function areBinaryRegionsEqual(
 }
 
 function isCanonicalArrayIndex(key: PropertyKey): boolean {
-  return (
-    typeof key === 'string' &&
-    /^(0|[1-9]\d*)$/.test(key) &&
-    Number(key) <= 4_294_967_294
-  )
+  if (typeof key !== 'string') return false
+  const len = key.length
+  if (len === 0 || len > 10) return false
+  const first = key.charCodeAt(0)
+  if (first === 48) return len === 1
+  if (first < 49 || first > 57) return false
+  for (let i = 1; i < len; i++) {
+    const c = key.charCodeAt(i)
+    if (c < 48 || c > 57) return false
+  }
+  return len < 10 || Number(key) <= 4_294_967_294
 }
 
 interface EqualityState {
@@ -557,10 +654,10 @@ function haveEqualEnumerableProperties(
 function isDeepEqual(
   left: unknown,
   right: unknown,
-  seen = createEqualityState()
+  seen?: EqualityState
 ): boolean {
   if (Object.is(left, right)) {
-    if (left !== null && typeof left === 'object') {
+    if (seen && left !== null && typeof left === 'object') {
       if (
         left instanceof ArrayBuffer &&
         !mapBinaryBufferTopology(seen, left, right as ArrayBuffer, 0)
@@ -595,6 +692,7 @@ function isDeepEqual(
     return false
   }
 
+  seen ??= createEqualityState()
   const mappedRight = getMappedEqualityObject(seen, left, 'left')
   if (mappedRight !== undefined) return mappedRight === right
   const mappedLeft = getMappedEqualityObject(seen, right, 'right')
@@ -792,50 +890,65 @@ function isDeepEqual(
 export class FormStore<Values extends object> {
   private values: Values
   private initialValues: Values
+  private initialIsPlainTree: boolean
   private scalarNoopSafe: boolean
+  private structureMatchesInitial: boolean
+  private readonly hasComputedFields: boolean
   private errors: Partial<Record<Path<Values>, string>> = {}
+  private errorCount = 0
   private touched: Partial<Record<Path<Values>, boolean>> = {}
-  private validatingFields: Set<string> = new Set()
-  private pendingValidations: Map<string, AbortController> = new Map()
-  private subscriptions: Map<string, Set<SubscriptionCallback<unknown>>> = new Map()
-  private internalFieldSubscriptions: Map<
-    string,
-    Set<InternalFieldSubscriptionCallback>
-  > = new Map()
-  private subscriptionRoot: SubscriptionNode = createSubscriptionNode()
-  private globalSubscribers: Set<StoreSubscriptionCallback> = new Set()
-  private fieldSnapshots: Map<string, FieldState<unknown>> = new Map()
+  private validatingFields: Set<string> | undefined
+  private pendingValidations: Map<string, AbortController> | undefined
+  private subscriptions: Map<string, Set<SubscriptionCallback<unknown>>> | undefined
+  private internalFieldSubscriptions:
+    | Map<string, Set<InternalFieldSubscriptionCallback>>
+    | undefined
+  private subscriptionRoot: SubscriptionNode | undefined
+  private globalSubscribers: Set<StoreSubscriptionCallback> | undefined
+  private fieldSnapshots: Map<string, FieldState<unknown>> | undefined
   private exposedValuesSource: Values | undefined
   private exposedValuesSnapshot: Values | undefined
-  private exposedFieldSnapshots: WeakMap<object, FieldState<unknown>> = new WeakMap()
-  private validatedFields: Set<string> = new Set()
-  private dirtyLeafPaths: Set<string> = new Set()
-  private dirtyPathCounts: Map<string, number> = new Map()
+  private exposedFieldSnapshots: WeakMap<object, FieldState<unknown>> | undefined
+  private validatedFields: Set<string> | undefined
+  private dirtyLeafPaths: Set<string> | undefined
+  private dirtyPathCounts: Map<string, number> | undefined
   private version = 0
   private computedFields: Partial<
     Record<keyof Values, (values: DeepReadonly<Values>) => unknown>
-  > = {}
-  private computedDependencies: Map<string, Set<string>> = new Map()
+  >
+  private computedDependencies: Map<string, Set<string>> | undefined
   private batchDepth = 0
-  private pendingNotificationPaths: Set<string> = new Set()
-  private pendingSlices: Set<FormStoreSlice> = new Set()
+  private pendingNotificationPaths: Set<string> | undefined
+  private pendingSlices: Set<FormStoreSlice> | undefined
   private isFlushingNotifications = false
   private activeSubmission: object | undefined
   private submitCount = 0
   private errorRevision = 0
+  private resetRevision = 0
+  private externalValidationRevision = 0
+  private activeFormWatchCount = 0
+  private touchedFieldValidations: Map<string, number> | undefined
+  private touchedArrayPrefixes: Map<string, number> | undefined
   private fieldErrorRevisions: Map<string, number> = new Map()
-  private validationErrorRevisions: WeakMap<AbortController, number> = new WeakMap()
+  private validationErrorRevisions: WeakMap<AbortController, number> | undefined
+  private activeSyncValidations: Set<SyncValidationToken> | undefined
+  private detachedAbortControllers: Map<string, Set<AbortController>> | undefined
 
   constructor(
     initialValues: SupportedFormValues<Values>,
     computed?: Partial<Record<keyof Values, (values: DeepReadonly<Values>) => unknown>>
   ) {
     this.computedFields = computed ? { ...computed } : {}
+    this.hasComputedFields = computed !== undefined && Object.keys(this.computedFields).length > 0
     const graph = { isPlainTree: true }
     const initialClone = cloneFormValue(initialValues, graph) as Values
-    this.values = this.applyComputedFields(initialClone).values
+    this.values = this.hasComputedFields
+      ? this.applyComputedFields(initialClone).values
+      : initialClone
     this.initialValues = this.values
-    this.scalarNoopSafe = graph.isPlainTree && Object.keys(this.computedFields).length === 0
+    this.initialIsPlainTree = graph.isPlainTree
+    this.scalarNoopSafe = graph.isPlainTree && !this.hasComputedFields
+    this.structureMatchesInitial = this.scalarNoopSafe
   }
 
   /**
@@ -860,7 +973,8 @@ export class FormStore<Values extends object> {
       )
     )
     const affectedComputed = new Set<string>()
-    if (changedSourcePaths && this.computedDependencies.size === computeFunctions.size) {
+    const computedDependencies = this.computedDependencies
+    if (changedSourcePaths && computedDependencies && computedDependencies.size === computeFunctions.size) {
       const changedKeys = new Set(
         Array.from(changedSourcePaths, (path) => path.split('.')[0]).filter(
           (key): key is string => key !== undefined
@@ -874,7 +988,7 @@ export class FormStore<Values extends object> {
         foundDependency = false
         for (const key of computeFunctions.keys()) {
           if (affectedComputed.has(key)) continue
-          const dependencies = this.computedDependencies.get(key)
+          const dependencies = computedDependencies.get(key)
           if (dependencies && Array.from(dependencies).some((dependency) => changedKeys.has(dependency))) {
             affectedComputed.add(key)
             changedKeys.add(key)
@@ -1024,33 +1138,58 @@ export class FormStore<Values extends object> {
       }
     }
 
+    const depsMap = (this.computedDependencies ??= new Map())
     for (const [key, dependencies] of nextDependencies) {
-      this.computedDependencies.set(key, dependencies)
+      depsMap.set(key, dependencies)
     }
 
     return { values: nextValues, changedPaths }
   }
 
   private getPathAndAncestors(path: string): string[] {
-    const segments = path.split('.')
-    const paths: string[] = []
-    for (let index = 1; index <= segments.length; index++) {
-      paths.push(segments.slice(0, index).join('.'))
+    const firstDot = path.indexOf('.')
+    if (firstDot === -1) return [path]
+    const paths: string[] = [path.slice(0, firstDot)]
+    let start = firstDot + 1
+    while (true) {
+      const nextDot = path.indexOf('.', start)
+      if (nextDot === -1) {
+        paths.push(path)
+        return paths
+      }
+      paths.push(path.slice(0, nextDot))
+      start = nextDot + 1
     }
-    return paths
   }
 
   private invalidateFieldSnapshotAncestors(path: string): void {
-    for (const affectedPath of this.getPathAndAncestors(path)) {
-      this.fieldSnapshots.delete(affectedPath)
+    const snapshots = this.fieldSnapshots
+    if (!snapshots || snapshots.size === 0) return
+    const firstDot = path.indexOf('.')
+    if (firstDot === -1) {
+      snapshots.delete(path)
+      return
+    }
+    snapshots.delete(path.slice(0, firstDot))
+    let start = firstDot + 1
+    while (true) {
+      const nextDot = path.indexOf('.', start)
+      if (nextDot === -1) {
+        snapshots.delete(path)
+        return
+      }
+      snapshots.delete(path.slice(0, nextDot))
+      start = nextDot + 1
     }
   }
 
   private invalidateFieldSnapshotSubtree(path: string): void {
+    const snapshots = this.fieldSnapshots
+    if (!snapshots || snapshots.size === 0) return
     const prefix = `${path}.`
-    for (const snapshotPath of this.fieldSnapshots.keys()) {
+    for (const snapshotPath of snapshots.keys()) {
       if (snapshotPath === path || snapshotPath.startsWith(prefix)) {
-        this.fieldSnapshots.delete(snapshotPath)
+        snapshots.delete(snapshotPath)
       }
     }
   }
@@ -1060,32 +1199,235 @@ export class FormStore<Values extends object> {
     this.exposedValuesSnapshot = undefined
   }
 
+  private abortDetachedControllers(path?: string, prefix?: string): void {
+    const map = this.detachedAbortControllers
+    if (!map || map.size === 0) return
+    if (path !== undefined) {
+      const set = map.get(path)
+      if (!set) return
+      map.delete(path)
+      for (const controller of set) controller.abort()
+      return
+    }
+    if (prefix !== undefined) {
+      for (const [key, set] of map) {
+        if (key.startsWith(prefix)) {
+          map.delete(key)
+          for (const controller of set) controller.abort()
+        }
+      }
+      return
+    }
+    for (const set of map.values()) {
+      for (const controller of set) controller.abort()
+    }
+    map.clear()
+  }
+
+  /** @internal Register a stale/detached AbortController so reset/cancel still aborts it. */
+  registerDetachedAbortController(name: string, controller: AbortController): void {
+    const map = (this.detachedAbortControllers ??= new Map())
+    let set = map.get(name)
+    if (!set) {
+      set = new Set()
+      map.set(name, set)
+    }
+    set.add(controller)
+  }
+
+  /** @internal Unregister a detached AbortController when its validation settles. */
+  unregisterDetachedAbortController(name: string, controller: AbortController): void {
+    const map = this.detachedAbortControllers
+    const set = map?.get(name)
+    if (!set) return
+    set.delete(controller)
+    if (set.size === 0) map!.delete(name)
+  }
+
+  private markSyncValidationsStale(path?: string, abort = false): void {
+    if (abort) {
+      this.abortDetachedControllers(path)
+    }
+    const active = this.activeSyncValidations
+    if (!active || active.size === 0) return
+    for (const token of active) {
+      if (path === undefined || token.name === path) {
+        token.stale = true
+        if (abort) token.aborted = true
+      }
+    }
+  }
+
+  private markSyncValidationsStaleByPrefix(prefix: string): void {
+    this.abortDetachedControllers(undefined, prefix)
+    const active = this.activeSyncValidations
+    if (!active || active.size === 0) return
+    for (const token of active) {
+      if (token.name.startsWith(prefix)) {
+        token.stale = true
+        token.aborted = true
+      }
+    }
+  }
+
+  private recordExternalValidationTouch(path?: string, prefix?: string): void {
+    const rev = ++this.externalValidationRevision
+    if (this.activeFormWatchCount === 0) return
+    if (path !== undefined) {
+      ;(this.touchedFieldValidations ??= new Map()).set(path, rev)
+    }
+    if (prefix !== undefined) {
+      ;(this.touchedArrayPrefixes ??= new Map()).set(prefix, rev)
+    }
+  }
+
+  /** @internal Begin tracking per-field staleness for a synchronous validation. */
+  beginSyncFieldValidation(name: string): SyncValidationToken {
+    this.markSyncValidationsStale(name, true)
+    this.recordExternalValidationTouch(name)
+    const token: SyncValidationToken = { name, stale: false, aborted: false }
+    ;(this.activeSyncValidations ??= new Set()).add(token)
+    return token
+  }
+
+  /** @internal Finish tracking per-field staleness for a synchronous validation. */
+  endSyncFieldValidation(token: SyncValidationToken): boolean {
+    this.activeSyncValidations?.delete(token)
+    return token.stale
+  }
+
+  /** @internal Track external field validations while a whole-form run is active. */
+  beginFormValidationWatch(): number {
+    this.activeFormWatchCount++
+    return this.externalValidationRevision
+  }
+
+  /** @internal Release a whole-form validation watch. */
+  endFormValidationWatch(): void {
+    if (this.activeFormWatchCount === 0) return
+    this.activeFormWatchCount--
+    if (this.activeFormWatchCount === 0) {
+      this.touchedFieldValidations?.clear()
+      this.touchedArrayPrefixes?.clear()
+    }
+  }
+
+  /** @internal Check whether any field in a form run was superseded externally. */
+  hasFormValidationBeenSuperseded(
+    startRevision: number,
+    taskNames: readonly string[]
+  ): boolean {
+    if (this.externalValidationRevision === startRevision) return false
+    const touched = this.touchedFieldValidations
+    const prefixes = this.touchedArrayPrefixes
+    if ((!touched || touched.size === 0) && (!prefixes || prefixes.size === 0)) {
+      return false
+    }
+    for (let i = 0; i < taskNames.length; i++) {
+      const name = taskNames[i]!
+      const fieldRev = touched?.get(name)
+      if (fieldRev !== undefined && fieldRev > startRevision) return true
+      if (prefixes && prefixes.size > 0) {
+        for (const [prefix, prefixRev] of prefixes) {
+          if (prefixRev > startRevision && name.startsWith(prefix)) return true
+        }
+      }
+    }
+    return false
+  }
+
+  /** @internal Check whether a specific field was touched externally since startRevision. */
+  hasFieldBeenExternallyValidated(startRevision: number, name: string): boolean {
+    if (this.externalValidationRevision === startRevision) return false
+    const fieldRev = this.touchedFieldValidations?.get(name)
+    if (fieldRev !== undefined && fieldRev > startRevision) return true
+    const prefixes = this.touchedArrayPrefixes
+    if (prefixes && prefixes.size > 0) {
+      for (const [prefix, prefixRev] of prefixes) {
+        if (prefixRev > startRevision && name.startsWith(prefix)) return true
+      }
+    }
+    return false
+  }
+
+  /** @internal Monotonic revision incremented on reset() and dispose(). */
+  getResetRevision(): number {
+    return this.resetRevision
+  }
+
   private bumpErrorRevision(paths: Iterable<string>): void {
     const revision = ++this.errorRevision
+    const pending = this.pendingValidations
+    const hasSyncWatch =
+      this.activeSyncValidations !== undefined && this.activeSyncValidations.size > 0
+    if ((!pending || pending.size === 0) && !hasSyncWatch) return
     for (const path of paths) {
-      if (this.pendingValidations.has(path)) {
+      if (pending?.has(path)) {
         this.fieldErrorRevisions.set(path, revision)
       }
+      if (hasSyncWatch) {
+        this.markSyncValidationsStale(path)
+      }
+    }
+  }
+
+  private bumpSingleFieldErrorRevision(path: string): void {
+    const revision = ++this.errorRevision
+    if (this.pendingValidations?.has(path)) {
+      this.fieldErrorRevisions.set(path, revision)
+    }
+    if (this.activeSyncValidations && this.activeSyncValidations.size > 0) {
+      this.markSyncValidationsStale(path)
     }
   }
 
   private addDirtyLeaf(path: string): void {
-    if (this.dirtyLeafPaths.has(path)) return
-    this.dirtyLeafPaths.add(path)
-    for (const ancestor of this.getPathAndAncestors(path)) {
-      this.dirtyPathCounts.set(ancestor, (this.dirtyPathCounts.get(ancestor) ?? 0) + 1)
+    const leaves = (this.dirtyLeafPaths ??= new Set())
+    if (leaves.has(path)) return
+    leaves.add(path)
+    const counts = (this.dirtyPathCounts ??= new Map())
+    const firstDot = path.indexOf('.')
+    if (firstDot === -1) {
+      counts.set(path, (counts.get(path) ?? 0) + 1)
+      return
+    }
+    const first = path.slice(0, firstDot)
+    counts.set(first, (counts.get(first) ?? 0) + 1)
+    let start = firstDot + 1
+    while (true) {
+      const nextDot = path.indexOf('.', start)
+      const ancestor = nextDot === -1 ? path : path.slice(0, nextDot)
+      counts.set(ancestor, (counts.get(ancestor) ?? 0) + 1)
+      if (nextDot === -1) return
+      start = nextDot + 1
     }
   }
 
   private removeDirtyLeaf(path: string): void {
-    if (!this.dirtyLeafPaths.delete(path)) return
-    for (const ancestor of this.getPathAndAncestors(path)) {
-      const nextCount = (this.dirtyPathCounts.get(ancestor) ?? 1) - 1
-      if (nextCount === 0) {
-        this.dirtyPathCounts.delete(ancestor)
-      } else {
-        this.dirtyPathCounts.set(ancestor, nextCount)
-      }
+    const leaves = this.dirtyLeafPaths
+    if (!leaves || !leaves.delete(path)) return
+    const counts = this.dirtyPathCounts
+    if (!counts) return
+    const firstDot = path.indexOf('.')
+    if (firstDot === -1) {
+      const nextCount = (counts.get(path) ?? 1) - 1
+      if (nextCount === 0) counts.delete(path)
+      else counts.set(path, nextCount)
+      return
+    }
+    const first = path.slice(0, firstDot)
+    const firstNext = (counts.get(first) ?? 1) - 1
+    if (firstNext === 0) counts.delete(first)
+    else counts.set(first, firstNext)
+    let start = firstDot + 1
+    while (true) {
+      const nextDot = path.indexOf('.', start)
+      const ancestor = nextDot === -1 ? path : path.slice(0, nextDot)
+      const nextCount = (counts.get(ancestor) ?? 1) - 1
+      if (nextCount === 0) counts.delete(ancestor)
+      else counts.set(ancestor, nextCount)
+      if (nextDot === -1) return
+      start = nextDot + 1
     }
   }
 
@@ -1110,19 +1452,43 @@ export class FormStore<Values extends object> {
       currentIsArray === initialIsArray
     ) {
       const outputLength = output.length
-      const keys = new Set([
-        ...Object.keys(current as Record<string, unknown>),
-        ...Object.keys(initial as Record<string, unknown>),
-      ])
-      if (keys.size > 0) {
-        for (const key of keys) {
-          const childPath = path ? `${path}.${key}` : key
-          this.collectDirtyLeaves(
-            (current as Record<string, unknown>)[key],
-            (initial as Record<string, unknown>)[key],
-            childPath,
-            output
-          )
+      const currentKeys = Object.keys(current as Record<string, unknown>)
+      const initialKeys = Object.keys(initial as Record<string, unknown>)
+      if (currentKeys.length > 0 || initialKeys.length > 0) {
+        if (initialKeys.length === 0) {
+          for (let i = 0; i < currentKeys.length; i++) {
+            const key = currentKeys[i]!
+            const childPath = path ? `${path}.${key}` : key
+            this.collectDirtyLeaves(
+              (current as Record<string, unknown>)[key],
+              undefined,
+              childPath,
+              output
+            )
+          }
+        } else if (currentKeys.length === 0) {
+          for (let i = 0; i < initialKeys.length; i++) {
+            const key = initialKeys[i]!
+            const childPath = path ? `${path}.${key}` : key
+            this.collectDirtyLeaves(
+              undefined,
+              (initial as Record<string, unknown>)[key],
+              childPath,
+              output
+            )
+          }
+        } else {
+          const keys = new Set<string>(currentKeys)
+          for (let i = 0; i < initialKeys.length; i++) keys.add(initialKeys[i]!)
+          for (const key of keys) {
+            const childPath = path ? `${path}.${key}` : key
+            this.collectDirtyLeaves(
+              (current as Record<string, unknown>)[key],
+              (initial as Record<string, unknown>)[key],
+              childPath,
+              output
+            )
+          }
         }
         if (output.length > outputLength) return
       }
@@ -1134,18 +1500,32 @@ export class FormStore<Values extends object> {
   private refreshDirtySubtree(path: string): void {
     const current = getValueByPath(this.values, path)
     const initial = getValueByPath(this.initialValues, path)
-    const canContainDirtyChildren = [current, initial].some(
-      (value) =>
-        value !== null &&
-        typeof value === 'object' &&
-        isProxyableObject(value)
-    )
+
+    if (
+      this.structureMatchesInitial &&
+      this.scalarNoopSafe &&
+      isPrimitiveValue(current) &&
+      isPrimitiveValue(initial)
+    ) {
+      if (Object.is(current, initial)) {
+        this.removeDirtyLeaf(path)
+      } else {
+        this.addDirtyLeaf(path)
+      }
+      return
+    }
+
+    const canContainDirtyChildren =
+      (current !== null && typeof current === 'object' && isProxyableObject(current)) ||
+      (initial !== null && typeof initial === 'object' && isProxyableObject(initial))
 
     if (canContainDirtyChildren) {
-      const prefix = `${path}.`
-      for (const dirtyPath of Array.from(this.dirtyLeafPaths)) {
-        if (dirtyPath === path || dirtyPath.startsWith(prefix)) {
-          this.removeDirtyLeaf(dirtyPath)
+      if (this.dirtyLeafPaths && this.dirtyLeafPaths.size > 0) {
+        const prefix = `${path}.`
+        for (const dirtyPath of Array.from(this.dirtyLeafPaths)) {
+          if (dirtyPath === path || dirtyPath.startsWith(prefix)) {
+            this.removeDirtyLeaf(dirtyPath)
+          }
         }
       }
     } else {
@@ -1161,11 +1541,14 @@ export class FormStore<Values extends object> {
     )
     for (const dirtyPath of dirtyLeaves) this.addDirtyLeaf(dirtyPath)
 
+    if (this.structureMatchesInitial && this.scalarNoopSafe) return
+
     // A leaf can return to its original value while the immutable update has
     // changed alias topology at an ancestor. Preserve a dirty marker at the
     // nearest structurally different ancestor that has no dirty descendant.
+    const counts = this.dirtyPathCounts
     for (const ancestor of this.getPathAndAncestors(path).reverse()) {
-      if (this.dirtyPathCounts.has(ancestor)) break
+      if (counts?.has(ancestor)) break
       if (
         !isDeepEqual(
           getValueByPath(this.values, ancestor),
@@ -1179,27 +1562,52 @@ export class FormStore<Values extends object> {
   }
 
   private addSubscriptionPath(path: string): void {
-    let node = this.subscriptionRoot
-    for (const segment of path.split('.')) {
+    let node = (this.subscriptionRoot ??= createSubscriptionNode())
+    const firstDot = path.indexOf('.')
+    if (firstDot === -1) {
+      let child = node.children.get(path)
+      if (!child) {
+        child = createSubscriptionNode()
+        node.children.set(path, child)
+      }
+      child.path = path
+      return
+    }
+    let start = 0
+    while (true) {
+      const nextDot = path.indexOf('.', start)
+      const segment = nextDot === -1 ? path.slice(start) : path.slice(start, nextDot)
       let child = node.children.get(segment)
       if (!child) {
         child = createSubscriptionNode()
         node.children.set(segment, child)
       }
       node = child
+      if (nextDot === -1) break
+      start = nextDot + 1
     }
     node.path = path
   }
 
   private hasFieldSubscriptions(path: string): boolean {
-    return (
-      this.subscriptions.has(path) || this.internalFieldSubscriptions.has(path)
+    return Boolean(
+      this.subscriptions?.has(path) || this.internalFieldSubscriptions?.has(path)
     )
   }
 
   private removeSubscriptionPath(path: string): void {
+    const root = this.subscriptionRoot
+    if (!root) return
+    const firstDot = path.indexOf('.')
+    if (firstDot === -1) {
+      const child = root.children.get(path)
+      if (!child) return
+      delete child.path
+      if (child.children.size === 0) root.children.delete(path)
+      return
+    }
     const stack: Array<[SubscriptionNode, string]> = []
-    let node = this.subscriptionRoot
+    let node = root
     for (const segment of path.split('.')) {
       const child = node.children.get(segment)
       if (!child) return
@@ -1225,45 +1633,146 @@ export class FormStore<Values extends object> {
   }
 
   private getAffectedSubscriptionPaths(path: string, output: Set<string>): void {
-    let node: SubscriptionNode | undefined = this.subscriptionRoot
-    for (const segment of path.split('.')) {
+    const root = this.subscriptionRoot
+    if (!root || root.children.size === 0) return
+    const firstDot = path.indexOf('.')
+    if (firstDot === -1) {
+      const child = root.children.get(path)
+      if (!child) return
+      if (child.children.size === 0) {
+        if (child.path) output.add(child.path)
+      } else {
+        this.collectSubscriptionSubtree(child, output)
+      }
+      return
+    }
+    let node: SubscriptionNode | undefined = root
+    let start = 0
+    while (true) {
+      const nextDot = path.indexOf('.', start)
+      const segment = nextDot === -1 ? path.slice(start) : path.slice(start, nextDot)
       node = node.children.get(segment)
       if (!node) return
       if (node.path) output.add(node.path)
+      if (nextDot === -1) break
+      start = nextDot + 1
     }
     this.collectSubscriptionSubtree(node, output)
+  }
+
+  private queueSingleNotification(
+    path: string,
+    slice1: FormStoreSlice,
+    slice2?: FormStoreSlice
+  ): void {
+    if (
+      this.batchDepth === 0 &&
+      !this.isFlushingNotifications &&
+      !(this.pendingNotificationPaths && this.pendingNotificationPaths.size > 0) &&
+      !(this.pendingSlices && this.pendingSlices.size > 0)
+    ) {
+      const hasSubTree = this.subscriptionRoot !== undefined && this.subscriptionRoot.children.size > 0
+      const hasGlobal = this.globalSubscribers !== undefined && this.globalSubscribers.size > 0
+      if (!hasSubTree && !hasGlobal) {
+        this.version++
+        return
+      }
+      if (!hasGlobal && hasSubTree && path.indexOf('.') === -1) {
+        const node = this.subscriptionRoot!.children.get(path)
+        if (!node) {
+          this.version++
+          return
+        }
+        if (node.children.size === 0) {
+          this.isFlushingNotifications = true
+          try {
+            if (node.path) this.notifySubscribers(node.path as Path<Values>)
+            this.version++
+            if (this.globalSubscribers && this.globalSubscribers.size > 0) {
+              const slices = new Set<FormStoreSlice>([slice1])
+              if (slice2 !== undefined) slices.add(slice2)
+              this.globalSubscribers.forEach((callback) => callback(slices))
+            }
+          } finally {
+            this.isFlushingNotifications = false
+          }
+          if (
+            (this.pendingNotificationPaths && this.pendingNotificationPaths.size > 0) ||
+            (this.pendingSlices && this.pendingSlices.size > 0)
+          ) {
+            this.flushNotifications()
+          }
+          return
+        }
+      }
+    }
+
+    const pendingPaths = (this.pendingNotificationPaths ??= new Set())
+    pendingPaths.add(path)
+    const pendingSlices = (this.pendingSlices ??= new Set())
+    pendingSlices.add(slice1)
+    if (slice2 !== undefined) pendingSlices.add(slice2)
+    if (this.batchDepth === 0) this.flushNotifications()
   }
 
   private queueNotification(
     paths: Iterable<string>,
     slices: Iterable<FormStoreSlice>
   ): void {
-    for (const path of paths) this.pendingNotificationPaths.add(path)
-    for (const slice of slices) this.pendingSlices.add(slice)
+    const pendingPaths = (this.pendingNotificationPaths ??= new Set())
+    const pendingSlices = (this.pendingSlices ??= new Set())
+    for (const path of paths) pendingPaths.add(path)
+    for (const slice of slices) pendingSlices.add(slice)
     if (this.batchDepth === 0) this.flushNotifications()
   }
 
   private flushNotifications(): void {
     if (this.isFlushingNotifications || this.batchDepth > 0) return
+    const pendingPaths = this.pendingNotificationPaths
+    const pendingSlices = this.pendingSlices
+    if (
+      (!pendingPaths || pendingPaths.size === 0) &&
+      (!pendingSlices || pendingSlices.size === 0)
+    ) {
+      return
+    }
     this.isFlushingNotifications = true
     try {
-      while (this.pendingNotificationPaths.size > 0 || this.pendingSlices.size > 0) {
-        const paths = new Set(this.pendingNotificationPaths)
-        const slices = new Set(this.pendingSlices)
-        this.pendingNotificationPaths.clear()
-        this.pendingSlices.clear()
+      while (
+        (pendingPaths && pendingPaths.size > 0) ||
+        (pendingSlices && pendingSlices.size > 0)
+      ) {
+        const hasSubs = this.subscriptionRoot !== undefined && this.subscriptionRoot.children.size > 0
+        const hasGlobal = this.globalSubscribers !== undefined && this.globalSubscribers.size > 0
 
-        const affectedSubscriptions = new Set<string>()
-        for (const path of paths) {
-          this.getAffectedSubscriptionPaths(path, affectedSubscriptions)
-        }
-        for (const path of affectedSubscriptions) {
-          this.notifySubscribers(path as Path<Values>)
+        if (!hasSubs && !hasGlobal) {
+          const hadSlices = pendingSlices !== undefined && pendingSlices.size > 0
+          pendingPaths?.clear()
+          pendingSlices?.clear()
+          if (hadSlices) this.version++
+          continue
         }
 
-        if (slices.size > 0) {
+        const paths = pendingPaths && pendingPaths.size > 0 ? Array.from(pendingPaths) : null
+        const slices = pendingSlices && pendingSlices.size > 0 ? new Set(pendingSlices) : null
+        pendingPaths?.clear()
+        pendingSlices?.clear()
+
+        if (paths && hasSubs) {
+          const affectedSubscriptions = new Set<string>()
+          for (let i = 0; i < paths.length; i++) {
+            this.getAffectedSubscriptionPaths(paths[i]!, affectedSubscriptions)
+          }
+          for (const path of affectedSubscriptions) {
+            this.notifySubscribers(path as Path<Values>)
+          }
+        }
+
+        if (slices) {
           this.version++
-          for (const callback of this.globalSubscribers) callback(slices)
+          if (this.globalSubscribers) {
+            for (const callback of this.globalSubscribers) callback(slices)
+          }
         }
       }
     } finally {
@@ -1325,13 +1834,25 @@ export class FormStore<Values extends object> {
    */
   setValue<P extends Path<Values>>(name: P, value: ValueAtPath<Values, P>): void {
     const sourceValues = this.values
-    const currentValue = this.getInternalValue(name)
-    const ownPath = this.scalarNoopSafe && hasOwnValueByPath(this.values, name)
-    if (
-      ownPath && isPrimitiveValue(value) && typeof value !== 'symbol' &&
-      Object.is(currentValue, value)
-    ) {
-      return
+    let ownPath = false
+    let currentValue: unknown
+    if (this.scalarNoopSafe) {
+      const ownValue = readOwnValueByPath(sourceValues, name)
+      if (ownValue !== MISSING_PATH) {
+        ownPath = true
+        currentValue = ownValue
+        if (
+          isPrimitiveValue(value) &&
+          typeof value !== 'symbol' &&
+          Object.is(currentValue, value)
+        ) {
+          return
+        }
+      } else {
+        currentValue = getValueByPath(sourceValues, name)
+      }
+    } else {
+      currentValue = getValueByPath(sourceValues, name)
     }
 
     const graph = this.scalarNoopSafe && value !== null && typeof value === 'object'
@@ -1347,14 +1868,46 @@ export class FormStore<Values extends object> {
     }
 
     const wasDirty = this.isDirty()
-    const computed = this.applyComputedFields(candidate, [name])
+    const computed = this.hasComputedFields
+      ? this.applyComputedFields(candidate, [name])
+      : undefined
     // Ingress clones cannot alias the old tree. Unusual paths and graphs use
     // the topology-aware comparison until reset establishes a new safe tree.
     // An ingress getter can also reenter the store and replace that tree.
-    this.scalarNoopSafe = this.scalarNoopSafe && ownPath &&
-      graph?.isPlainTree !== false && this.values === sourceValues
-    this.values = computed.values
+    const nextScalarNoopSafe =
+      this.scalarNoopSafe &&
+      ownPath &&
+      graph?.isPlainTree !== false &&
+      this.values === sourceValues
+    this.scalarNoopSafe = nextScalarNoopSafe
+    if (
+      this.structureMatchesInitial &&
+      (!nextScalarNoopSafe ||
+        !isPrimitiveValue(currentValue) ||
+        !isPrimitiveValue(detachedValue))
+    ) {
+      this.structureMatchesInitial = false
+    }
+    this.values = computed ? computed.values : candidate
     this.invalidateExposedValues()
+
+    if (!computed || computed.changedPaths.length === 0) {
+      this.invalidateFieldSnapshotAncestors(name)
+      this.refreshDirtySubtree(name)
+      if (
+        (currentValue !== null && typeof currentValue === 'object') ||
+        (detachedValue !== null && typeof detachedValue === 'object')
+      ) {
+        this.invalidateFieldSnapshotSubtree(name)
+      }
+      const dirtyChanged = wasDirty !== this.isDirty()
+      this.queueSingleNotification(
+        name,
+        'values',
+        dirtyChanged ? 'dirty' : undefined
+      )
+      return
+    }
 
     const changedPaths = new Set<string>([name, ...computed.changedPaths])
     for (const path of changedPaths) {
@@ -1386,19 +1939,28 @@ export class FormStore<Values extends object> {
    * Set error for specific field
    */
   setError<P extends Path<Values>>(name: P, error: string | undefined): void {
-    this.bumpErrorRevision([name])
-    if (this.errors[name] === error) return
-    const wasValid = this.isValid()
+    this.bumpSingleFieldErrorRevision(name)
+    const prevError = this.errors[name]
+    if (prevError === error) return
+    const wasValid = this.errorCount === 0
 
     if (error === undefined) {
-      delete this.errors[name]
+      if (Object.hasOwn(this.errors, name)) {
+        delete this.errors[name]
+        this.errorCount--
+      }
     } else {
+      const hadOwn = Object.hasOwn(this.errors, name)
       this.errors[name] = error
-      this.validatedFields.add(name)
+      if (!hadOwn && Object.hasOwn(this.errors, name)) {
+        this.errorCount++
+      }
+      ;(this.validatedFields ??= new Set()).add(name)
     }
-    this.queueNotification(
-      [name],
-      wasValid === this.isValid() ? ['errors'] : ['errors', 'valid']
+    this.queueSingleNotification(
+      name,
+      'errors',
+      wasValid !== (this.errorCount === 0) ? 'valid' : undefined
     )
   }
 
@@ -1420,7 +1982,7 @@ export class FormStore<Values extends object> {
     } else {
       delete this.touched[name]
     }
-    this.queueNotification([name], ['touched'])
+    this.queueSingleNotification(name, 'touched')
   }
 
   /**
@@ -1430,7 +1992,7 @@ export class FormStore<Values extends object> {
     name: P
   ): FieldState<DeepReadonly<ValueAtPath<Values, P>>> {
     const internal = this.getInternalFieldState(name)
-    const cached = this.exposedFieldSnapshots.get(internal)
+    const cached = this.exposedFieldSnapshots?.get(internal)
     if (cached) {
       return cached as FieldState<DeepReadonly<ValueAtPath<Values, P>>>
     }
@@ -1441,7 +2003,10 @@ export class FormStore<Values extends object> {
       ...internal,
       value: exposedValue as DeepReadonly<ValueAtPath<Values, P>>,
     })
-    this.exposedFieldSnapshots.set(internal, exposed as FieldState<unknown>)
+    ;(this.exposedFieldSnapshots ??= new WeakMap()).set(
+      internal,
+      exposed as FieldState<unknown>
+    )
     return exposed
   }
 
@@ -1450,29 +2015,31 @@ export class FormStore<Values extends object> {
     name: P
   ): FieldState<ValueAtPath<Values, P>> {
     const value = this.getInternalValue(name)
+    const error = this.errors[name]
+    const touched = this.touched[name] ?? false
+    const dirty = this.dirtyPathCounts ? this.dirtyPathCounts.has(name) : false
+    const isValidating = this.validatingFields ? this.validatingFields.has(name) : false
 
-    const nextSnapshot: FieldState<ValueAtPath<Values, P>> = {
-      value,
-      error: this.getError(name),
-      touched: this.getTouched(name),
-      dirty: this.dirtyPathCounts.has(name),
-      isValidating: this.isFieldValidating(name),
-    }
-
-    const cached = this.fieldSnapshots.get(name)
+    const cached = this.fieldSnapshots?.get(name)
     if (
       cached &&
-      Object.is(cached.value, nextSnapshot.value) &&
-      cached.error === nextSnapshot.error &&
-      cached.touched === nextSnapshot.touched &&
-      cached.dirty === nextSnapshot.dirty &&
-      cached.isValidating === nextSnapshot.isValidating
+      Object.is(cached.value, value) &&
+      cached.error === error &&
+      cached.touched === touched &&
+      cached.dirty === dirty &&
+      cached.isValidating === isValidating
     ) {
       return cached as FieldState<ValueAtPath<Values, P>>
     }
 
-    const frozenSnapshot = Object.freeze(nextSnapshot)
-    this.fieldSnapshots.set(name, frozenSnapshot as FieldState<unknown>)
+    const frozenSnapshot: FieldState<ValueAtPath<Values, P>> = Object.freeze({
+      value,
+      error,
+      touched,
+      dirty,
+      isValidating,
+    })
+    ;(this.fieldSnapshots ??= new Map()).set(name, frozenSnapshot as FieldState<unknown>)
     return frozenSnapshot
   }
 
@@ -1486,21 +2053,25 @@ export class FormStore<Values extends object> {
     callback: SubscriptionCallback<DeepReadonly<ValueAtPath<Values, P>>>
   ): Unsubscribe {
     const wasSubscribed = this.hasFieldSubscriptions(name)
-    const callbacks = this.subscriptions.get(name) ?? new Set()
+    const subs = (this.subscriptions ??= new Map())
+    let callbacks = subs.get(name)
+    if (!callbacks) {
+      callbacks = new Set()
+      subs.set(name, callbacks)
+    }
     callbacks.add(callback as SubscriptionCallback<unknown>)
-    this.subscriptions.set(name, callbacks)
     if (!wasSubscribed) this.addSubscriptionPath(name)
 
     // Return unsubscribe function
     return () => {
-      const callbacks = this.subscriptions.get(name)
-      if (callbacks) {
-        callbacks.delete(callback as SubscriptionCallback<unknown>)
-        if (callbacks.size === 0) {
-          this.subscriptions.delete(name)
+      const currentCallbacks = this.subscriptions?.get(name)
+      if (currentCallbacks) {
+        currentCallbacks.delete(callback as SubscriptionCallback<unknown>)
+        if (currentCallbacks.size === 0) {
+          this.subscriptions!.delete(name)
           if (!this.hasFieldSubscriptions(name)) {
             this.removeSubscriptionPath(name)
-            this.fieldSnapshots.delete(name)
+            this.fieldSnapshots?.delete(name)
           }
         }
       }
@@ -1513,20 +2084,24 @@ export class FormStore<Values extends object> {
     callback: InternalFieldSubscriptionCallback
   ): Unsubscribe {
     const wasSubscribed = this.hasFieldSubscriptions(name)
-    const callbacks = this.internalFieldSubscriptions.get(name) ?? new Set()
+    const subs = (this.internalFieldSubscriptions ??= new Map())
+    let callbacks = subs.get(name)
+    if (!callbacks) {
+      callbacks = new Set()
+      subs.set(name, callbacks)
+    }
     callbacks.add(callback)
-    this.internalFieldSubscriptions.set(name, callbacks)
     if (!wasSubscribed) this.addSubscriptionPath(name)
 
     return () => {
-      const callbacks = this.internalFieldSubscriptions.get(name)
-      if (!callbacks) return
-      callbacks.delete(callback)
-      if (callbacks.size === 0) {
-        this.internalFieldSubscriptions.delete(name)
+      const currentCallbacks = this.internalFieldSubscriptions?.get(name)
+      if (!currentCallbacks) return
+      currentCallbacks.delete(callback)
+      if (currentCallbacks.size === 0) {
+        this.internalFieldSubscriptions!.delete(name)
         if (!this.hasFieldSubscriptions(name)) {
           this.removeSubscriptionPath(name)
-          this.fieldSnapshots.delete(name)
+          this.fieldSnapshots?.delete(name)
         }
       }
     }
@@ -1536,12 +2111,12 @@ export class FormStore<Values extends object> {
    * Notify all subscribers of a field
    */
   private notifySubscribers<P extends Path<Values>>(name: P): void {
-    const callbacks = this.subscriptions.get(name)
+    const callbacks = this.subscriptions?.get(name)
     if (callbacks) {
       const state = this.getFieldState(name)
       callbacks.forEach((callback) => callback(state))
     }
-    this.internalFieldSubscriptions.get(name)?.forEach((callback) => callback())
+    this.internalFieldSubscriptions?.get(name)?.forEach((callback) => callback())
   }
 
   /**
@@ -1551,44 +2126,73 @@ export class FormStore<Values extends object> {
     errors: Partial<Record<Path<Values>, string>>,
     touchedFields: Path<Values>[] = []
   ): void {
-    const wasValid = this.isValid()
     const nextErrors = { ...errors }
-    const errorPaths = new Set<string>([
-      ...Object.keys(this.errors),
-      ...Object.keys(nextErrors),
-    ])
+    const nextErrorKeys = Object.keys(nextErrors)
+    if (
+      this.errorCount === 0 &&
+      nextErrorKeys.length === 0 &&
+      touchedFields.length === 0
+    ) {
+      this.errorRevision++
+      return
+    }
+
+    const wasValid = this.errorCount === 0
+    const prevErrorKeys = this.errorCount > 0 ? Object.keys(this.errors) : []
+    const errorPaths = new Set<string>(prevErrorKeys)
+    for (let i = 0; i < nextErrorKeys.length; i++) {
+      errorPaths.add(nextErrorKeys[i]!)
+    }
     this.bumpErrorRevision(errorPaths)
-    const changedErrorPaths = Array.from(errorPaths).filter(
-      (path) =>
-        this.errors[path as Path<Values>] !== nextErrors[path as Path<Values>]
-    )
-    const newlyTouchedPaths = touchedFields.filter((name) => !this.getTouched(name))
+    const changedErrorPaths: string[] = []
+    for (const path of errorPaths) {
+      if (this.errors[path as Path<Values>] !== nextErrors[path as Path<Values>]) {
+        changedErrorPaths.push(path)
+      }
+    }
+    const newlyTouchedPaths: string[] = []
+    for (let i = 0; i < touchedFields.length; i++) {
+      const name = touchedFields[i]!
+      if (!this.getTouched(name)) newlyTouchedPaths.push(name)
+    }
 
     this.errors = nextErrors
-    for (const name of Object.keys(nextErrors)) this.validatedFields.add(name)
-    for (const name of touchedFields) {
-      this.touched[name] = true
-      this.validatedFields.add(name)
+    this.errorCount = nextErrorKeys.length
+    if (nextErrorKeys.length > 0 || touchedFields.length > 0) {
+      const validated = (this.validatedFields ??= new Set())
+      for (let i = 0; i < nextErrorKeys.length; i++) validated.add(nextErrorKeys[i]!)
+      for (let i = 0; i < touchedFields.length; i++) {
+        const name = touchedFields[i]!
+        this.touched[name] = true
+        validated.add(name)
+      }
     }
 
     const slices: FormStoreSlice[] = []
     if (changedErrorPaths.length > 0) slices.push('errors')
-    if (wasValid !== this.isValid()) slices.push('valid')
+    if (wasValid !== (this.errorCount === 0)) slices.push('valid')
     if (newlyTouchedPaths.length > 0) slices.push('touched')
-    this.queueNotification(
-      [...changedErrorPaths, ...newlyTouchedPaths],
-      slices
-    )
+    if (changedErrorPaths.length > 0 || newlyTouchedPaths.length > 0 || slices.length > 0) {
+      this.queueNotification(
+        newlyTouchedPaths.length === 0
+          ? changedErrorPaths
+          : changedErrorPaths.length === 0
+            ? newlyTouchedPaths
+            : [...changedErrorPaths, ...newlyTouchedPaths],
+        slices
+      )
+    }
   }
 
   /**
    * Subscribe to any store change (for form-level re-renders)
    */
   subscribeToStore(callback: StoreSubscriptionCallback): () => void {
-    this.globalSubscribers.add(callback)
+    const subs = (this.globalSubscribers ??= new Set())
+    subs.add(callback)
 
     return () => {
-      this.globalSubscribers.delete(callback)
+      this.globalSubscribers?.delete(callback)
     }
   }
 
@@ -1596,23 +2200,41 @@ export class FormStore<Values extends object> {
    * Start async validation for a field
    */
   startValidation<P extends Path<Values>>(name: P): AbortController {
+    return this.startValidationInternal(name, false)
+  }
+
+  /** @internal Start async validation owned by a whole-form validation run. */
+  startFormFieldValidation<P extends Path<Values>>(name: P): AbortController {
+    return this.startValidationInternal(name, true)
+  }
+
+  private startValidationInternal<P extends Path<Values>>(
+    name: P,
+    fromFormRun: boolean
+  ): AbortController {
+    const pending = (this.pendingValidations ??= new Map())
     // Cancel any pending validation for this field without emitting an
     // intermediate non-validating state.
-    this.pendingValidations.get(name)?.abort()
+    pending.get(name)?.abort()
+    this.markSyncValidationsStale(name, true)
+    if (!fromFormRun) {
+      this.recordExternalValidationTouch(name)
+    }
 
     // Create new abort controller
     const controller = new AbortController()
-    this.pendingValidations.set(name, controller)
-    this.validationErrorRevisions.set(
+    pending.set(name, controller)
+    ;(this.validationErrorRevisions ??= new WeakMap()).set(
       controller,
       this.fieldErrorRevisions.get(name) ?? 0
     )
-    this.validatedFields.add(name)
+    ;(this.validatedFields ??= new Set()).add(name)
 
     // Mark field as validating
-    const wasAnyFieldValidating = this.isValidating()
-    const wasValidating = this.validatingFields.has(name)
-    this.validatingFields.add(name)
+    const validating = (this.validatingFields ??= new Set())
+    const wasAnyFieldValidating = validating.size > 0
+    const wasValidating = validating.has(name)
+    validating.add(name)
     if (!wasValidating) {
       this.queueNotification(
         [name],
@@ -1627,10 +2249,10 @@ export class FormStore<Values extends object> {
    * End async validation for a field
    */
   endValidation<P extends Path<Values>>(name: P, controller?: AbortController): void {
-    if (controller && this.pendingValidations.get(name) !== controller) return
+    if (controller && this.pendingValidations?.get(name) !== controller) return
 
-    const wasValidating = this.validatingFields.delete(name)
-    this.pendingValidations.delete(name)
+    const wasValidating = this.validatingFields?.delete(name) ?? false
+    this.pendingValidations?.delete(name)
     this.fieldErrorRevisions.delete(name)
     if (wasValidating) {
       this.queueNotification(
@@ -1644,11 +2266,13 @@ export class FormStore<Values extends object> {
    * Cancel pending validation for a field
    */
   cancelValidation<P extends Path<Values>>(name: P): void {
-    const controller = this.pendingValidations.get(name)
+    this.markSyncValidationsStale(name, true)
+    this.recordExternalValidationTouch(name)
+    const controller = this.pendingValidations?.get(name)
     if (controller) {
       controller.abort()
-      this.validatingFields.delete(name)
-      this.pendingValidations.delete(name)
+      this.validatingFields?.delete(name)
+      this.pendingValidations!.delete(name)
       this.fieldErrorRevisions.delete(name)
       this.queueNotification(
         [name],
@@ -1659,11 +2283,14 @@ export class FormStore<Values extends object> {
 
   /** @internal Cancel every pending validation after configuration replacement. */
   cancelAllValidations(): void {
-    if (this.pendingValidations.size === 0) return
-    const paths = Array.from(this.pendingValidations.keys())
-    for (const controller of this.pendingValidations.values()) controller.abort()
-    this.pendingValidations.clear()
-    this.validatingFields.clear()
+    this.markSyncValidationsStale(undefined, true)
+    this.recordExternalValidationTouch(undefined, '')
+    const pending = this.pendingValidations
+    if (!pending || pending.size === 0) return
+    const paths = Array.from(pending.keys())
+    for (const controller of pending.values()) controller.abort()
+    pending.clear()
+    this.validatingFields?.clear()
     this.fieldErrorRevisions.clear()
     this.queueNotification(paths, ['validating'])
   }
@@ -1676,9 +2303,9 @@ export class FormStore<Values extends object> {
     controller: AbortController
   ): boolean {
     return (
-      this.pendingValidations.get(name) === controller &&
+      this.pendingValidations?.get(name) === controller &&
       !controller.signal.aborted &&
-      this.validationErrorRevisions.get(controller) ===
+      this.validationErrorRevisions?.get(controller) ===
         (this.fieldErrorRevisions.get(name) ?? 0)
     )
   }
@@ -1692,35 +2319,51 @@ export class FormStore<Values extends object> {
    * Check whether a field has already been validated.
    */
   hasValidated<P extends Path<Values>>(name: P): boolean {
-    return this.validatedFields.has(name)
+    return this.validatedFields ? this.validatedFields.has(name) : false
   }
 
   /**
    * Mark a field as validated when it has no configured validators.
    */
   markValidated<P extends Path<Values>>(name: P): void {
-    this.validatedFields.add(name)
+    ;(this.validatedFields ??= new Set()).add(name)
+  }
+
+  /** @internal Mark multiple fields as validated and supersede any pending sync field runs. */
+  markValidatedBatch(names: readonly string[]): void {
+    if (names.length === 0) return
+    const validated = (this.validatedFields ??= new Set())
+    const hasSync =
+      (this.activeSyncValidations !== undefined && this.activeSyncValidations.size > 0) ||
+      (this.detachedAbortControllers !== undefined && this.detachedAbortControllers.size > 0)
+    for (let i = 0; i < names.length; i++) {
+      const name = names[i]!
+      validated.add(name)
+      if (hasSync) {
+        this.markSyncValidationsStale(name, true)
+      }
+    }
   }
 
   /**
    * Check if a specific field is validating
    */
   isFieldValidating<P extends Path<Values>>(name: P): boolean {
-    return this.validatingFields.has(name)
+    return this.validatingFields ? this.validatingFields.has(name) : false
   }
 
   /**
    * Check if any field is validating
    */
   isValidating(): boolean {
-    return this.validatingFields.size > 0
+    return this.validatingFields !== undefined && this.validatingFields.size > 0
   }
 
   /**
    * Get all fields currently validating
    */
   getValidatingFields(): string[] {
-    return Array.from(this.validatingFields)
+    return this.validatingFields ? Array.from(this.validatingFields) : []
   }
 
   /**
@@ -1747,55 +2390,87 @@ export class FormStore<Values extends object> {
       }
     }
 
-    for (const [path, controller] of this.pendingValidations) {
-      if (path.startsWith(prefix)) {
-        controller.abort()
-        this.pendingValidations.delete(path)
-        this.fieldErrorRevisions.delete(path)
-        validationChanged = this.validatingFields.delete(path) || validationChanged
+    this.markSyncValidationsStaleByPrefix(prefix)
+    this.recordExternalValidationTouch(undefined, prefix)
+    if (this.pendingValidations && this.pendingValidations.size > 0) {
+      for (const [path, controller] of this.pendingValidations) {
+        if (path.startsWith(prefix)) {
+          controller.abort()
+          this.pendingValidations.delete(path)
+          this.fieldErrorRevisions.delete(path)
+          validationChanged =
+            (this.validatingFields?.delete(path) ?? false) || validationChanged
+        }
       }
     }
 
+    const prefixLen = prefix.length
+    const isAllDigits = (segment: string): boolean => {
+      const len = segment.length
+      if (len === 0) return false
+      for (let i = 0; i < len; i++) {
+        const code = segment.charCodeAt(i)
+        if (code < 48 || code > 57) return false
+      }
+      return true
+    }
     const remapPath = (path: string): string | undefined => {
       if (!path.startsWith(prefix)) return path
 
-      const suffix = path.slice(prefix.length)
-      const [indexSegment, ...rest] = suffix.split('.')
-      if (!indexSegment || !/^\d+$/.test(indexSegment)) return path
+      const nextDot = path.indexOf('.', prefixLen)
+      const indexSegment =
+        nextDot === -1 ? path.slice(prefixLen) : path.slice(prefixLen, nextDot)
+      if (!isAllDigits(indexSegment)) return path
 
       const newIndex = oldToNewIndices.get(Number(indexSegment))
       if (newIndex === undefined) return undefined
-      return `${arrayPath}.${newIndex}${rest.length > 0 ? `.${rest.join('.')}` : ''}`
+      return nextDot === -1
+        ? `${prefix}${newIndex}`
+        : `${prefix}${newIndex}${path.slice(nextDot)}`
     }
 
     const remapRecord = <T>(record: Partial<Record<Path<Values>, T>>) => {
       const next: Partial<Record<Path<Values>, T>> = {}
-      for (const [path, entry] of Object.entries(record) as Array<
-        [string, T | undefined]
-      >) {
+      let count = 0
+      let changed = false
+      const keys = Object.keys(record)
+      for (let i = 0; i < keys.length; i++) {
+        const path = keys[i]!
+        const entry = record[path as Path<Values>]
         const remappedPath = remapPath(path)
         if (remappedPath !== undefined && entry !== undefined) {
+          const hadOwn = Object.hasOwn(next, remappedPath)
           next[remappedPath as Path<Values>] = entry
+          if (!hadOwn && Object.hasOwn(next, remappedPath)) {
+            count++
+          }
+          if (remappedPath !== path && record[remappedPath as Path<Values>] !== entry) {
+            changed = true
+          }
+        } else if (entry !== undefined) {
+          changed = true
         }
       }
-      return next
+      if (!changed && count !== keys.length) changed = true
+      return { next, count, changed }
     }
 
-    const nextValidatedFields = new Set<string>()
-    for (const path of this.validatedFields) {
-      const remappedPath = remapPath(path)
-      if (remappedPath !== undefined) nextValidatedFields.add(remappedPath)
+    let nextValidatedFields: Set<string> | undefined
+    if (this.validatedFields && this.validatedFields.size > 0) {
+      nextValidatedFields = new Set<string>()
+      for (const path of this.validatedFields) {
+        const remappedPath = remapPath(path)
+        if (remappedPath !== undefined) nextValidatedFields.add(remappedPath)
+      }
     }
 
-    const nextErrors = remapRecord(this.errors)
-    const nextTouched = remapRecord(this.touched)
-    const remappedErrorPaths = new Set([
-      ...Object.keys(this.errors),
-      ...Object.keys(nextErrors),
-    ])
-    const errorsChanged = !isDeepEqual(this.errors, nextErrors)
-    const wasValid = this.isValid()
-    const touchedChanged = !isDeepEqual(this.touched, nextTouched)
+    const remappedErrors = remapRecord(this.errors)
+    const remappedTouched = remapRecord(this.touched)
+    const nextErrors = remappedErrors.next
+    const nextTouched = remappedTouched.next
+    const errorsChanged = remappedErrors.changed
+    const wasValid = this.errorCount === 0
+    const touchedChanged = remappedTouched.changed
 
     const currentArrayValue = getValueByPath(this.values, arrayPath)
     const detachedValues = Array.isArray(values)
@@ -1818,18 +2493,33 @@ export class FormStore<Values extends object> {
       copyEnumerableArrayMetadata(values as unknown[], detachedValues)
     }
     const candidate = setValueByPath(this.values, arrayPath, detachedValues)
-    const computed = this.applyComputedFields(candidate, [arrayPath])
+    const computed = this.hasComputedFields
+      ? this.applyComputedFields(candidate, [arrayPath])
+      : undefined
 
     const wasDirty = this.isDirty()
-    this.errors = nextErrors
     if (errorsChanged) {
-      this.bumpErrorRevision(remappedErrorPaths)
+      if (
+        (this.pendingValidations && this.pendingValidations.size > 0) ||
+        (this.activeSyncValidations && this.activeSyncValidations.size > 0)
+      ) {
+        const remappedErrorPaths = new Set([
+          ...Object.keys(this.errors),
+          ...Object.keys(nextErrors),
+        ])
+        this.bumpErrorRevision(remappedErrorPaths)
+      } else {
+        this.errorRevision++
+      }
     }
+    this.errors = nextErrors
+    this.errorCount = remappedErrors.count
     this.touched = nextTouched
     this.validatedFields = nextValidatedFields
-    this.values = computed.values
+    this.values = computed ? computed.values : candidate
     // Array remapping can reuse one old item at multiple new indices.
     this.scalarNoopSafe = false
+    this.structureMatchesInitial = false
     this.invalidateExposedValues()
 
     // Indexed snapshots contain values and state for the old arrangement.
@@ -1837,7 +2527,10 @@ export class FormStore<Values extends object> {
     // subscribers rebuild snapshots from the remapped state below.
     this.invalidateFieldSnapshotSubtree(arrayPath)
 
-    const changedPaths = new Set([arrayPath, ...computed.changedPaths])
+    const changedPaths =
+      computed && computed.changedPaths.length > 0
+        ? new Set([arrayPath, ...computed.changedPaths])
+        : [arrayPath]
     for (const path of changedPaths) {
       this.invalidateFieldSnapshotAncestors(path)
       this.refreshDirtySubtree(path)
@@ -1847,7 +2540,7 @@ export class FormStore<Values extends object> {
     const slices: FormStoreSlice[] = ['values']
     if (dirtyChanged) slices.push('dirty')
     if (errorsChanged) slices.push('errors')
-    if (wasValid !== this.isValid()) slices.push('valid')
+    if (wasValid !== (this.errorCount === 0)) slices.push('valid')
     if (touchedChanged) slices.push('touched')
     if (validationChanged && wasAnyFieldValidating !== this.isValidating()) {
       slices.push('validating')
@@ -1891,26 +2584,35 @@ export class FormStore<Values extends object> {
    * run effect cleanup and setup again for the same mounted store instance.
    */
   dispose(): void {
-    for (const controller of this.pendingValidations.values()) {
-      controller.abort()
+    if (this.pendingValidations) {
+      for (const controller of this.pendingValidations.values()) {
+        controller.abort()
+      }
+      this.pendingValidations.clear()
     }
-    this.pendingValidations.clear()
-    this.validatingFields.clear()
-    this.validatedFields.clear()
+    this.validatingFields?.clear()
+    this.validatedFields?.clear()
 
-    for (const callbacks of this.subscriptions.values()) callbacks.clear()
-    this.subscriptions.clear()
-    for (const callbacks of this.internalFieldSubscriptions.values()) callbacks.clear()
-    this.internalFieldSubscriptions.clear()
-    this.subscriptionRoot = createSubscriptionNode()
-    this.globalSubscribers.clear()
-    this.fieldSnapshots.clear()
-    this.exposedFieldSnapshots = new WeakMap()
+    if (this.subscriptions) {
+      for (const callbacks of this.subscriptions.values()) callbacks.clear()
+      this.subscriptions.clear()
+    }
+    if (this.internalFieldSubscriptions) {
+      for (const callbacks of this.internalFieldSubscriptions.values()) callbacks.clear()
+      this.internalFieldSubscriptions.clear()
+    }
+    this.subscriptionRoot = undefined
+    this.globalSubscribers?.clear()
+    this.fieldSnapshots?.clear()
+    this.exposedFieldSnapshots = undefined
     this.invalidateExposedValues()
 
-    this.pendingNotificationPaths.clear()
-    this.pendingSlices.clear()
+    this.pendingNotificationPaths?.clear()
+    this.pendingSlices?.clear()
     this.fieldErrorRevisions.clear()
+    this.resetRevision++
+    this.markSyncValidationsStale(undefined, true)
+    this.recordExternalValidationTouch(undefined, '')
     this.activeSubmission = undefined
   }
 
@@ -1918,41 +2620,67 @@ export class FormStore<Values extends object> {
    * Reset form to initial values
    */
   reset(newInitialValues?: Partial<Values>): void {
-    const mergedInitialValues = newInitialValues
-      ? Object.assign(
-          cloneShallowContainer(this.initialValues) as Values,
-          newInitialValues
-        )
-      : this.initialValues
-    const graph = { isPlainTree: true }
-    const resetValues = this.applyComputedFields(
-      cloneFormValue(mergedInitialValues, graph)
-    ).values
-    const subscribedPaths = Array.from(
-      new Set([
-        ...this.subscriptions.keys(),
-        ...this.internalFieldSubscriptions.keys(),
-      ])
-    )
-
-    for (const controller of this.pendingValidations.values()) {
-      controller.abort()
+    let resetValues: Values
+    let resetIsPlainTree: boolean
+    if (!newInitialValues && this.initialIsPlainTree && !this.hasComputedFields) {
+      resetValues = this.initialValues
+      resetIsPlainTree = true
+    } else {
+      const mergedInitialValues = newInitialValues
+        ? Object.assign(
+            cloneShallowContainer(this.initialValues) as Values,
+            newInitialValues
+          )
+        : this.initialValues
+      const graph = { isPlainTree: true }
+      const clonedReset = cloneFormValue(mergedInitialValues, graph)
+      resetValues = this.hasComputedFields
+        ? this.applyComputedFields(clonedReset).values
+        : clonedReset
+      resetIsPlainTree = graph.isPlainTree
     }
-    this.pendingValidations.clear()
-    this.validatingFields.clear()
-    this.validatedFields.clear()
+
+    const subscribedPaths: string[] = []
+    if (this.subscriptions && this.subscriptions.size > 0) {
+      for (const path of this.subscriptions.keys()) subscribedPaths.push(path)
+    }
+    if (this.internalFieldSubscriptions && this.internalFieldSubscriptions.size > 0) {
+      if (subscribedPaths.length === 0) {
+        for (const path of this.internalFieldSubscriptions.keys()) subscribedPaths.push(path)
+      } else {
+        const seen = new Set(subscribedPaths)
+        for (const path of this.internalFieldSubscriptions.keys()) {
+          if (!seen.has(path)) subscribedPaths.push(path)
+        }
+      }
+    }
+
+    if (this.pendingValidations && this.pendingValidations.size > 0) {
+      for (const controller of this.pendingValidations.values()) {
+        controller.abort()
+      }
+      this.pendingValidations.clear()
+    }
+    this.validatingFields?.clear()
+    this.validatedFields?.clear()
 
     this.values = resetValues
     this.initialValues = resetValues
-    this.scalarNoopSafe = graph.isPlainTree && Object.keys(this.computedFields).length === 0
+    this.initialIsPlainTree = resetIsPlainTree
+    this.scalarNoopSafe = resetIsPlainTree && !this.hasComputedFields
+    this.structureMatchesInitial = this.scalarNoopSafe
     this.errors = {}
-    this.bumpErrorRevision(Object.keys(this.errors))
+    this.errorCount = 0
+    this.errorRevision++
+    this.resetRevision++
     this.fieldErrorRevisions.clear()
+    this.markSyncValidationsStale(undefined, true)
+    this.recordExternalValidationTouch(undefined, '')
     this.touched = {}
-    this.dirtyLeafPaths.clear()
-    this.dirtyPathCounts.clear()
-    this.fieldSnapshots.clear()
-    this.exposedFieldSnapshots = new WeakMap()
+    this.dirtyLeafPaths?.clear()
+    this.dirtyPathCounts?.clear()
+    this.fieldSnapshots?.clear()
+    this.exposedFieldSnapshots = undefined
     this.invalidateExposedValues()
     this.activeSubmission = undefined
     this.submitCount = 0
@@ -1986,13 +2714,16 @@ export class FormStore<Values extends object> {
    * Check if form is dirty (any field changed)
    */
   isDirty(): boolean {
-    return this.dirtyLeafPaths.size > 0 || !isDeepEqual(this.values, this.initialValues)
+    if (this.values === this.initialValues) return false
+    if (this.dirtyLeafPaths && this.dirtyLeafPaths.size > 0) return true
+    if (this.structureMatchesInitial && this.scalarNoopSafe) return false
+    return !isDeepEqual(this.values, this.initialValues)
   }
 
   /**
    * Check if form is valid (no errors)
    */
   isValid(): boolean {
-    return Object.keys(this.errors).length === 0
+    return this.errorCount === 0
   }
 }
