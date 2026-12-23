@@ -181,6 +181,22 @@ function isPrimitiveValue(value: unknown): boolean {
   return value === null || (typeof value !== 'object' && typeof value !== 'function')
 }
 
+/** Match only existing, valid own paths; missing undefined values are writes. */
+function hasOwnValueByPath(value: unknown, path: string): boolean {
+  for (const key of path.split('.')) {
+    if (
+      !key || key === '__proto__' || key === 'prototype' || key === 'constructor' ||
+      value === null || typeof value !== 'object' ||
+      (Array.isArray(value) && !isCanonicalArrayIndex(key)) ||
+      !Object.hasOwn(value, key)
+    ) {
+      return false
+    }
+    value = (value as Record<string, unknown>)[key]
+  }
+  return true
+}
+
 interface EqualityBucketContext {
   nextPrototypeId: number
   nextSymbolId: number
@@ -776,6 +792,7 @@ function isDeepEqual(
 export class FormStore<Values extends object> {
   private values: Values
   private initialValues: Values
+  private scalarNoopSafe: boolean
   private errors: Partial<Record<Path<Values>, string>> = {}
   private touched: Partial<Record<Path<Values>, boolean>> = {}
   private validatingFields: Set<string> = new Set()
@@ -814,9 +831,11 @@ export class FormStore<Values extends object> {
     computed?: Partial<Record<keyof Values, (values: DeepReadonly<Values>) => unknown>>
   ) {
     this.computedFields = computed ? { ...computed } : {}
-    const initialClone = cloneFormValue(initialValues) as Values
+    const graph = { isPlainTree: true }
+    const initialClone = cloneFormValue(initialValues, graph) as Values
     this.values = this.applyComputedFields(initialClone).values
     this.initialValues = this.values
+    this.scalarNoopSafe = graph.isPlainTree && Object.keys(this.computedFields).length === 0
   }
 
   /**
@@ -1305,8 +1324,20 @@ export class FormStore<Values extends object> {
    * Set value at specific field path
    */
   setValue<P extends Path<Values>>(name: P, value: ValueAtPath<Values, P>): void {
+    const sourceValues = this.values
     const currentValue = this.getInternalValue(name)
-    const detachedValue = cloneIngressValue(value)
+    const ownPath = this.scalarNoopSafe && hasOwnValueByPath(this.values, name)
+    if (
+      ownPath && isPrimitiveValue(value) && typeof value !== 'symbol' &&
+      Object.is(currentValue, value)
+    ) {
+      return
+    }
+
+    const graph = this.scalarNoopSafe && value !== null && typeof value === 'object'
+      ? { isPlainTree: true }
+      : undefined
+    const detachedValue = cloneFormValue(value, graph)
     let candidate: Values
     if (isDeepEqual(currentValue, detachedValue)) {
       candidate = setValueByPath(this.values, name, detachedValue)
@@ -1317,6 +1348,11 @@ export class FormStore<Values extends object> {
 
     const wasDirty = this.isDirty()
     const computed = this.applyComputedFields(candidate, [name])
+    // Ingress clones cannot alias the old tree. Unusual paths and graphs use
+    // the topology-aware comparison until reset establishes a new safe tree.
+    // An ingress getter can also reenter the store and replace that tree.
+    this.scalarNoopSafe = this.scalarNoopSafe && ownPath &&
+      graph?.isPlainTree !== false && this.values === sourceValues
     this.values = computed.values
     this.invalidateExposedValues()
 
@@ -1792,6 +1828,8 @@ export class FormStore<Values extends object> {
     this.touched = nextTouched
     this.validatedFields = nextValidatedFields
     this.values = computed.values
+    // Array remapping can reuse one old item at multiple new indices.
+    this.scalarNoopSafe = false
     this.invalidateExposedValues()
 
     // Indexed snapshots contain values and state for the old arrangement.
@@ -1886,8 +1924,9 @@ export class FormStore<Values extends object> {
           newInitialValues
         )
       : this.initialValues
+    const graph = { isPlainTree: true }
     const resetValues = this.applyComputedFields(
-      cloneFormValue(mergedInitialValues)
+      cloneFormValue(mergedInitialValues, graph)
     ).values
     const subscribedPaths = Array.from(
       new Set([
@@ -1905,6 +1944,7 @@ export class FormStore<Values extends object> {
 
     this.values = resetValues
     this.initialValues = resetValues
+    this.scalarNoopSafe = graph.isPlainTree && Object.keys(this.computedFields).length === 0
     this.errors = {}
     this.bumpErrorRevision(Object.keys(this.errors))
     this.fieldErrorRevisions.clear()

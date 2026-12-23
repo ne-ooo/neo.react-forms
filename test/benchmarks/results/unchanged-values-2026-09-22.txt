@@ -1,0 +1,191 @@
+neo.react-forms unchanged scalar benchmark, September 22, 2026
+Baseline: 2611812 (1.0.0)
+Candidate: working tree optimization
+Node.js 26.5.0, macOS 27.0, arm64, Apple M5 Pro, 48 GiB memory
+Command: lpm exec vitest bench --run test/benchmarks/unchanged-values.bench.ts --pool=forks --maxWorkers=1 --minWorkers=1
+Vitest latency columns use milliseconds.
+
+BASELINE
+
+ RUN  v3.2.7 /Users/tolga/Documents/Projects/neo/neo.react-forms
+
+stdout | test/benchmarks/unchanged-values.bench.ts:7:9
+Runtime: Node.js 26.5.0, darwin/arm64
+
+
+ ✓ test/benchmarks/unchanged-values.bench.ts > Unchanged scalar updates 2304ms
+     name                                                   hz      min      max     mean      p75      p99     p995     p999     rme  samples
+   · 100 flat fields                                 31,511.43   0.0296   0.2410   0.0317   0.0315   0.0384   0.0522   0.1335  ±0.36%     9454
+   · 1000 flat fields                                 2,635.01   0.3566   0.6193   0.3795   0.3723   0.5817   0.5893   0.6193  ±0.79%      791
+   · 10000 flat fields                                  313.64   2.9466   3.8245   3.1884   3.3032   3.8245   3.8245   3.8245  ±1.29%       95
+   · one unchanged item in a 10k-item array             543.11   1.6850   5.4142   1.8413   1.8295   2.9054   5.4142   5.4142  ±3.10%      163
+   · batch 100 unchanged fields in a 1k-field store    25.5885  37.2742  40.7820  39.0800  39.7790  40.7820  40.7820  40.7820  ±1.95%       10
+
+ ✓ test/benchmarks/unchanged-values.bench.ts > Changed updates and construction 805ms
+     name                                         hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · change one field in a 1k-field store  14,425.53  0.0623  0.2259  0.0693  0.0672  0.1465  0.1565  0.1823  ±0.64%     4328
+   · create a 1k-field store                8,925.68  0.0985  0.3089  0.1120  0.1104  0.1981  0.2087  0.2477  ±0.66%     2678
+
+ BENCH  Summary
+
+  100 flat fields - test/benchmarks/unchanged-values.bench.ts > Unchanged scalar updates
+    11.96x faster than 1000 flat fields
+    58.02x faster than one unchanged item in a 10k-item array
+    100.47x faster than 10000 flat fields
+    1231.47x faster than batch 100 unchanged fields in a 1k-field store
+
+  change one field in a 1k-field store - test/benchmarks/unchanged-values.bench.ts > Changed updates and construction
+    1.62x faster than create a 1k-field store
+
+
+CANDIDATE
+› Executing vitest
+Benchmarking is an experimental feature.
+Breaking changes might not follow SemVer, please pin Vitest's version when using it.
+
+ RUN  v3.2.7 /Users/tolga/Documents/Projects/neo/neo.react-forms
+
+stdout | test/benchmarks/unchanged-values.bench.ts:7:9
+Runtime: Node.js 26.5.0, darwin/arm64
+
+
+ ✓ test/benchmarks/unchanged-values.bench.ts > Unchanged scalar updates 4215ms
+     name                                                       hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · 100 flat fields                                 11,757,335.49  0.0000  2.0767  0.0001  0.0001  0.0001  0.0002  0.0002  ±1.40%  3527201
+   · 1000 flat fields                                11,506,169.53  0.0000  0.2167  0.0001  0.0001  0.0002  0.0002  0.0004  ±0.47%  3451853
+   · 10000 flat fields                               11,694,691.42  0.0000  0.2479  0.0001  0.0001  0.0001  0.0002  0.0003  ±0.51%  3508408
+   · one unchanged item in a 10k-item array           7,664,078.39  0.0000  0.2007  0.0001  0.0001  0.0002  0.0003  0.0007  ±0.43%  2299224
+   · batch 100 unchanged fields in a 1k-field store      71,600.85  0.0119  0.9259  0.0140  0.0126  0.0345  0.0393  0.0597  ±0.84%    21481
+
+ ✓ test/benchmarks/unchanged-values.bench.ts > Changed updates and construction 843ms
+     name                                          hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · change one field in a 1k-field store  503,094.09  0.0012  0.5538  0.0020  0.0020  0.0110  0.0166  0.0324  ±2.05%   150929
+   · create a 1k-field store                 7,239.46  0.1048  0.5758  0.1381  0.1445  0.3476  0.4016  0.4803  ±1.55%     2172
+
+ BENCH  Summary
+
+  100 flat fields - test/benchmarks/unchanged-values.bench.ts > Unchanged scalar updates
+    1.01x faster than 10000 flat fields
+    1.02x faster than 1000 flat fields
+    1.53x faster than one unchanged item in a 10k-item array
+    164.21x faster than batch 100 unchanged fields in a 1k-field store
+
+  change one field in a 1k-field store - test/benchmarks/unchanged-values.bench.ts > Changed updates and construction
+    69.49x faster than create a 1k-field store
+
+✓ Done · exited 0 in 5.57s
+
+ALTERNATING BUNDLE FOLLOW-UP
+{
+  "node": "v26.5.0",
+  "platform": "darwin/arm64",
+  "method": "Identical esbuild bundles; 100ms warmup; five alternating samples of at least 120ms; medians in microseconds; consumed outputs.",
+  "results": [
+    {
+      "name": "unchanged 1k",
+      "baseline_us": 340.74293888888894,
+      "candidate_us": 0.07025708129881382,
+      "samples_us": [
+        [
+          354.23848235294116,
+          340.74293888888894,
+          328.63682432432444,
+          342.92499999999956,
+          337.4219916666669
+        ],
+        [
+          0.07176298305206374,
+          0.07160183240450133,
+          0.07019152028825289,
+          0.07025708129881382,
+          0.07006729337576266
+        ]
+      ]
+    },
+    {
+      "name": "unchanged 10k",
+      "baseline_us": 3298.133350000001,
+      "candidate_us": 0.07341382761362936,
+      "samples_us": [
+        [
+          3564.171874999999,
+          3258.8822749999963,
+          3348.6781250000035,
+          3298.133350000001,
+          3222.8885500000047
+        ],
+        [
+          0.0735662565366389,
+          0.07341382761362936,
+          0.07317864778666067,
+          0.07293658487664643,
+          0.0741476408798815
+        ]
+      ]
+    },
+    {
+      "name": "unchanged 10k array",
+      "baseline_us": 1817.7011857142913,
+      "candidate_us": 0.11787144961986516,
+      "samples_us": [
+        [
+          1826.325585714286,
+          1788.8732142857148,
+          1925.1744142857206,
+          1817.7011857142913,
+          1809.646428571432
+        ],
+        [
+          0.11623924793676639,
+          0.11715983207224807,
+          0.11787144961986516,
+          0.11811953697141507,
+          0.11806477961432495
+        ]
+      ]
+    },
+    {
+      "name": "batch 100 unchanged",
+      "baseline_us": 61925.31659999995,
+      "candidate_us": 26.0455169197398,
+      "samples_us": [
+        [
+          59299.77920000001,
+          71375,
+          78205.36670000001,
+          55787.74590000002,
+          61925.31659999995
+        ],
+        [
+          24.15051126760555,
+          23.59796994106083,
+          26.200426797385614,
+          26.0455169197398,
+          29.07591815980593
+        ]
+      ]
+    },
+    {
+      "name": "create 1k",
+      "baseline_us": 287.42252142857024,
+      "candidate_us": 271.76530869565283,
+      "samples_us": [
+        [
+          333.93795135135235,
+          374.23762352941327,
+          261.88840652173735,
+          287.42252142857024,
+          243.77549999999974
+        ],
+        [
+          271.76530869565283,
+          262.01784347826424,
+          327.30304054053903,
+          265.2194739130407,
+          277.7250954545459
+        ]
+      ]
+    }
+  ],
+  "sink": 29801135030
+}

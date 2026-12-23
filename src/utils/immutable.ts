@@ -2,6 +2,11 @@ import type { DeepReadonly } from '../types.js'
 
 const enumerableArrayMetadataKeys = new WeakMap<object, readonly PropertyKey[]>()
 
+/** Internal facts collected during the existing ingress clone traversal. */
+export interface FormValueGraphInfo {
+  isPlainTree: boolean
+}
+
 function isCanonicalArrayIndex(key: PropertyKey): boolean {
   return (
     typeof key === 'string' &&
@@ -423,7 +428,8 @@ export function createCachedImmutableSnapshot<Value>(
 
 function cloneSnapshotGraph(
   value: unknown,
-  clones: WeakMap<object, unknown>
+  clones: WeakMap<object, unknown>,
+  graph?: FormValueGraphInfo
 ): unknown {
   if (typeof value === 'symbol' || typeof value === 'function') {
     throw new TypeError('Form values cannot contain symbols or functions')
@@ -441,7 +447,17 @@ function cloneSnapshotGraph(
   }
 
   const cached = clones.get(value)
-  if (cached !== undefined) return cached
+  if (cached !== undefined) {
+    if (graph) graph.isPlainTree = false
+    return cached
+  }
+
+  if (graph?.isPlainTree) {
+    const prototype = Object.getPrototypeOf(value)
+    if (prototype !== Object.prototype && prototype !== null && prototype !== Array.prototype) {
+      graph.isPlainTree = false
+    }
+  }
 
   const copyEnumerableProperties = (
     clone: object,
@@ -468,7 +484,8 @@ function cloneSnapshotGraph(
         enumerable: true,
         value: cloneSnapshotGraph(
           (value as unknown as Record<PropertyKey, unknown>)[key],
-          clones
+          clones,
+          graph
         ),
         writable: true,
       })
@@ -503,8 +520,8 @@ function cloneSnapshotGraph(
     for (const [key, entry] of entries) {
       Map.prototype.set.call(
         clone,
-        cloneSnapshotGraph(key, clones),
-        cloneSnapshotGraph(entry, clones)
+        cloneSnapshotGraph(key, clones, graph),
+        cloneSnapshotGraph(entry, clones, graph)
       )
     }
     copyEnumerableProperties(clone)
@@ -516,7 +533,7 @@ function cloneSnapshotGraph(
     clones.set(value, clone)
     const entries = Set.prototype.values.call(value) as IterableIterator<unknown>
     for (const entry of entries) {
-      Set.prototype.add.call(clone, cloneSnapshotGraph(entry, clones))
+      Set.prototype.add.call(clone, cloneSnapshotGraph(entry, clones, graph))
     }
     copyEnumerableProperties(clone)
     return clone
@@ -547,7 +564,7 @@ function cloneSnapshotGraph(
     const sourceBuffer = value instanceof DataView
       ? dataViewBuffer?.call(value)
       : typedArrayBuffer?.call(value)
-    const buffer = cloneSnapshotGraph(sourceBuffer, clones) as ArrayBuffer
+    const buffer = cloneSnapshotGraph(sourceBuffer, clones, graph) as ArrayBuffer
     const clone = createBaseArrayBufferView(value, buffer)
     clones.set(value, clone)
     // Integer-indexed exotic objects expose every byte/element as an own key.
@@ -595,7 +612,7 @@ function cloneSnapshotGraph(
     if ('cause' in value) {
       Object.defineProperty(clone, 'cause', {
         configurable: true,
-        value: cloneSnapshotGraph(value.cause, clones),
+        value: cloneSnapshotGraph(value.cause, clones, graph),
         writable: true,
       })
     }
@@ -617,6 +634,10 @@ function cloneSnapshotGraph(
         !isCanonicalArrayIndex(key) &&
         Object.prototype.propertyIsEnumerable.call(value, key)
     )
+    // Shallow array copies call slice(), which can throw with these overrides.
+    if (graph && metadataKeys.some((key) => key === 'slice' || key === 'constructor')) {
+      graph.isPlainTree = false
+    }
     enumerableArrayMetadataKeys.set(value, metadataKeys)
     enumerableArrayMetadataKeys.set(clone, metadataKeys)
   }
@@ -624,7 +645,7 @@ function cloneSnapshotGraph(
     const descriptor = Object.getOwnPropertyDescriptor(value, key)
     if (!descriptor?.enumerable) continue
     const entry = 'value' in descriptor ? descriptor.value : Reflect.get(value, key)
-    const clonedEntry = cloneSnapshotGraph(entry, clones)
+    const clonedEntry = cloneSnapshotGraph(entry, clones, graph)
     if (canAssignDirectly && key !== '__proto__') {
       ;(clone as Record<PropertyKey, unknown>)[key] = clonedEntry
     } else {
@@ -642,8 +663,8 @@ function cloneSnapshotGraph(
 /**
  * Clone a supported form-value graph without freezing the result.
  */
-export function cloneFormValue<Value>(value: Value): Value {
-  return cloneSnapshotGraph(value, new WeakMap<object, unknown>()) as Value
+export function cloneFormValue<Value>(value: Value, graph?: FormValueGraphInfo): Value {
+  return cloneSnapshotGraph(value, new WeakMap<object, unknown>(), graph) as Value
 }
 
 /**
